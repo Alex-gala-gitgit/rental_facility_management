@@ -79,6 +79,7 @@ class _MoveOutSettlementPageState extends State<MoveOutSettlementPage> {
   late final TextEditingController _proratedDays;
   String? _readingStatus;
   late DateTime _date;
+  late String _bankName, _bankAccountNumber;
   AppPersistence? _persistence;
   SettlementAttachment? _meter, _payslip;
   MoveOutSettlement? _reviewSnapshot;
@@ -92,6 +93,8 @@ class _MoveOutSettlementPageState extends State<MoveOutSettlementPage> {
   void initState() {
     super.initState();
     _date = widget.initialDate;
+    _bankName = widget.bankName;
+    _bankAccountNumber = widget.bankAccountNumber;
     _completed = widget.refundAlreadyCompleted ?? false;
     _proratedDays = TextEditingController(text: '${widget.initialDate.day}');
     _load();
@@ -115,6 +118,7 @@ class _MoveOutSettlementPageState extends State<MoveOutSettlementPage> {
       if (saved != null) {
         final savedJson = Map<String, dynamic>.from(jsonDecode(saved));
         final value = MoveOutSettlement.fromJson(savedJson);
+        var review = value;
         if (widget.readOnly) {
           if (widget.expectedReviewDate != null &&
               !DateUtils.isSameDay(
@@ -122,7 +126,17 @@ class _MoveOutSettlementPageState extends State<MoveOutSettlementPage> {
             setState(() => _loading = false);
             return;
           }
-          _reviewSnapshot = value;
+          if (widget.expectedReviewDate != null) {
+            review = value.fillMissingRefundBankDetails(
+                widget.bankName, widget.bankAccountNumber);
+          }
+          _reviewSnapshot = review;
+        } else if ((_bankName.trim().isEmpty ||
+                _bankAccountNumber.trim().isEmpty) &&
+            value.bankName.trim().isNotEmpty &&
+            value.bankAccountNumber.trim().isNotEmpty) {
+          _bankName = value.bankName;
+          _bankAccountNumber = value.bankAccountNumber;
         }
         _date = value.moveOutDate;
         _meter = value.meter;
@@ -147,7 +161,10 @@ class _MoveOutSettlementPageState extends State<MoveOutSettlementPage> {
             : '${value.moveOutDate.day}';
         if (widget.readOnly && persistence is SettlementCloudPersistence) {
           try {
-            final pdf = await persistence.readPdf(fromLoadedSnapshot: true);
+            // Rebuild a corrected copy without replacing the archived file.
+            final pdf = identical(review, value)
+                ? await persistence.readPdf(fromLoadedSnapshot: true)
+                : await persistence.buildPdf(review);
             if (mounted) _pdf = pdf;
           } catch (_) {
             // The saved details remain available if the PDF download fails.
@@ -194,8 +211,8 @@ class _MoveOutSettlementPageState extends State<MoveOutSettlementPage> {
         parking: settlementCents(_amounts['Parking']!.text) ?? 0,
         other: settlementCents(_amounts['Other charges']!.text) ?? 0,
         otherDescription: _description.text.trim(),
-        bankName: widget.bankName,
-        bankAccountNumber: widget.bankAccountNumber,
+        bankName: _bankName,
+        bankAccountNumber: _bankAccountNumber,
         monthlyRent: (widget.monthlyRent * 100).round(),
         proratedStayDays: int.tryParse(_proratedDays.text) ?? 0,
         meter: _meter,

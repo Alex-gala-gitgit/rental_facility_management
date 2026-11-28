@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rental_facility_management/settlement/settlement_cloud_persistence.dart';
+import 'package:rental_facility_management/settlement/settlement_model.dart';
 import 'package:rental_facility_management/settlement/settlement_page.dart';
 import 'settlement_test.dart' show DraftMemory, example;
 
@@ -39,6 +40,49 @@ void main() {
   final pdf = Uint8List.fromList([37, 80, 68, 70]);
   SettlementCloudPersistence adapter(RemoteMemory remote, DraftMemory local) =>
       SettlementCloudPersistence(remote, local, buildPdf: (_) async => pdf);
+  testWidgets('review repairs missing bank details in the PDF copy only',
+      (tester) async {
+    final saved = example(isFinalInvoice: true);
+    final remote = RemoteMemory()
+      ..row = {
+        'payload': saved.toJson(),
+        'revision': 1,
+        'pdf_path': 'private/archive.pdf',
+      }
+      ..bytes = pdf;
+    MoveOutSettlement? regenerated;
+    await tester.pumpWidget(MaterialApp(
+      home: MoveOutSettlementPage(
+        tenantName: saved.tenantName,
+        propertyName: saved.propertyName,
+        unitName: saved.unitName,
+        draftKey: 'archive',
+        initialDate: saved.moveOutDate,
+        translate: (key) => key,
+        calculateElectricityCharge: (usage) => usage,
+        readOnly: true,
+        expectedReviewDate: saved.moveOutDate,
+        bankName: 'Example Bank',
+        bankAccountNumber: '001234',
+        persistence: SettlementCloudPersistence(
+          remote,
+          DraftMemory(),
+          buildPdf: (settlement) async {
+            regenerated = settlement;
+            return pdf;
+          },
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Example Bank'), findsOneWidget);
+    expect(find.text('001234'), findsOneWidget);
+    expect(regenerated?.bankName, 'Example Bank');
+    expect(regenerated?.bankAccountNumber, '001234');
+    expect(regenerated?.balance, saved.balance);
+    expect(remote.row?['payload'], saved.toJson());
+    expect(remote.saves, 0);
+  });
   testWidgets(
       'archived settlement shows saved values and leaves writes disabled',
       (tester) async {

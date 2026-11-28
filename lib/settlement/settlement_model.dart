@@ -70,8 +70,10 @@ class MoveOutSettlement {
       ? 'Other charges'
       : 'Other charges - ${otherDescription.trim()}';
   List<(String, int)> get charges => [
-        ('Prorated stay ($proratedStayDays day${proratedStayDays == 1 ? '' : 's'})',
-            proratedStay),
+        (
+          'Prorated stay ($proratedStayDays day${proratedStayDays == 1 ? '' : 's'})',
+          proratedStay
+        ),
         ('Electricity', electricity),
         ('Water bill', water),
         ('Internet', internet),
@@ -131,7 +133,33 @@ class MoveOutSettlement {
                 Map<String, dynamic>.from(j['payslip'])),
       );
 
-  MoveOutSettlement asFinalInvoice() => MoveOutSettlement(
+  MoveOutSettlement asFinalInvoice() => _copy(isFinalInvoice: true);
+
+  MoveOutSettlement fillMissingRefundBankDetails(String bank, String account) {
+    bank = bank.trim();
+    account = account.trim();
+    final savedBank = bankName.trim();
+    final savedAccount = bankAccountNumber.trim();
+    if (bank.isEmpty ||
+        account.isEmpty ||
+        (savedBank.isNotEmpty && savedAccount.isNotEmpty) ||
+        (savedBank.isNotEmpty &&
+            savedBank.toLowerCase() != bank.toLowerCase()) ||
+        (savedAccount.isNotEmpty && savedAccount != account)) {
+      return this;
+    }
+    return _copy(
+      bankName: savedBank.isEmpty ? bank : bankName,
+      bankAccountNumber: savedAccount.isEmpty ? account : bankAccountNumber,
+    );
+  }
+
+  MoveOutSettlement _copy({
+    bool? isFinalInvoice,
+    String? bankName,
+    String? bankAccountNumber,
+  }) =>
+      MoveOutSettlement(
         tenantName: tenantName,
         propertyName: propertyName,
         unitName: unitName,
@@ -143,11 +171,11 @@ class MoveOutSettlement {
         parking: parking,
         other: other,
         otherDescription: otherDescription,
-        bankName: bankName,
-        bankAccountNumber: bankAccountNumber,
+        bankName: bankName ?? this.bankName,
+        bankAccountNumber: bankAccountNumber ?? this.bankAccountNumber,
         monthlyRent: monthlyRent,
         proratedStayDays: proratedStayDays,
-        isFinalInvoice: true,
+        isFinalInvoice: isFinalInvoice ?? this.isFinalInvoice,
         meter: meter,
         payslip: payslip,
         electricityUsageKwh: electricityUsageKwh,

@@ -28984,6 +28984,7 @@ void showTenantProfileDialog(
   final facility = store.facilityFor(tenancy.facilityId);
   final moveOutRequests = store.tenantRequests.where((request) =>
       request.tenantId == tenant.id && request.facilityId == facility.id &&
+      request.requestType == 'Move-out' &&
       request.requestedMoveOutDate != null &&
       (request.status == 'Open' ||
           request.status == 'Accepted' ||
@@ -28995,16 +28996,31 @@ void showTenantProfileDialog(
   final moveOutRequest =
       moveOutRequests.isEmpty ? null : moveOutRequests.first;
 
+  TenantRequest? completedMoveOutRequest() {
+    final archivedDate = tenancy.lastActiveDate;
+    if (!tenancy.hasCompletedMoveOutRefund || archivedDate == null) return null;
+    final archivedRequests = store.tenantRequests
+        .where((request) =>
+            request.tenantId == tenant.id &&
+            request.facilityId == facility.id &&
+            request.requestType == 'Move-out' &&
+            request.status == 'Completed' &&
+            DateUtils.isSameDay(request.requestedMoveOutDate, archivedDate))
+        .toList();
+    return archivedRequests.length == 1 ? archivedRequests.single : null;
+  }
+
   void openSettlement(BuildContext dialogContext, bool readOnly) {
     final archivedDate = tenancy.lastActiveDate;
+    final bankRequest = readOnly ? completedMoveOutRequest() : moveOutRequest;
     Navigator.of(dialogContext).push(MaterialPageRoute<void>(
       builder: (_) => MoveOutSettlementPage(
         tenantName: tenant.name,
         propertyName: facility.name,
         unitName: tenancy.unitName,
         draftKey: '${store.currentUser!.id}_${tenancy.id}',
-        bankName: moveOutRequest?.bankName ?? '',
-        bankAccountNumber: moveOutRequest?.bankAccountNumber ?? '',
+        bankName: bankRequest?.bankName ?? '',
+        bankAccountNumber: bankRequest?.bankAccountNumber ?? '',
         monthlyRent: tenancy.monthlyRent,
         readOnly: readOnly,
         refundAlreadyCompleted: readOnly,
@@ -29472,10 +29488,23 @@ void showTenantProfileDialog(
                 ),
               ),
               if (store.isOwner)
-                SavedSettlementInvoice(
-                  tenantId: tenant.id, tenancyId: tenancy.id, facilityId: facility.id,
-                  draftKey: '${store.currentUser!.id}_${tenancy.id}',
-                  translate: (key) => tr(context, key),
+                Builder(
+                  builder: (context) {
+                    RentalStoreScope.of(context);
+                    final request = completedMoveOutRequest();
+                    return SavedSettlementInvoice(
+                      key: ValueKey(request?.id),
+                      tenantId: tenant.id,
+                      tenancyId: tenancy.id,
+                      facilityId: facility.id,
+                      draftKey: '${store.currentUser!.id}_${tenancy.id}',
+                      bankName: request?.bankName ?? '',
+                      bankAccountNumber: request?.bankAccountNumber ?? '',
+                      expectedMoveOutDate: request?.requestedMoveOutDate,
+                      translate: (key) =>
+                          _translateForLanguage(store.appLanguage, key),
+                    );
+                  },
                 ),
               const Divider(height: 28),
               Text(

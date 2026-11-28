@@ -14,11 +14,16 @@ class SavedSettlementInvoice extends StatefulWidget {
       {super.key,
       required this.draftKey,
       required this.translate,
+      this.bankName = '',
+      this.bankAccountNumber = '',
+      this.expectedMoveOutDate,
       this.tenantId,
       this.tenancyId,
       this.facilityId,
       this.persistence});
   final String draftKey;
+  final String bankName, bankAccountNumber;
+  final DateTime? expectedMoveOutDate;
   final String? tenantId, tenancyId, facilityId;
   final String Function(String) translate;
   final AppPersistence? persistence;
@@ -46,8 +51,13 @@ class _SavedSettlementInvoiceState extends State<SavedSettlementInvoice> {
               facilityId: widget.facilityId);
       final raw = await persistence.readSnapshot();
       if (raw == null || !mounted) return;
-      final settlement = MoveOutSettlement.fromJson(
+      final saved = MoveOutSettlement.fromJson(
           Map<String, dynamic>.from(jsonDecode(raw)));
+      final settlement =
+          DateUtils.isSameDay(widget.expectedMoveOutDate, saved.moveOutDate)
+              ? saved.fillMissingRefundBankDetails(
+                  widget.bankName, widget.bankAccountNumber)
+              : saved;
       setState(() {
         _settlement = settlement;
         _failed = false;
@@ -55,7 +65,9 @@ class _SavedSettlementInvoiceState extends State<SavedSettlementInvoice> {
       });
       // Prepare before the click to preserve Safari user activation.
       final bytes = await (persistence is SettlementCloudPersistence
-              ? persistence.readPdf()
+              ? identical(saved, settlement)
+                  ? persistence.readPdf(fromLoadedSnapshot: true)
+                  : persistence.buildPdf(settlement)
               : buildSettlementPdf(settlement))
           .timeout(const Duration(seconds: 30));
       if (mounted) setState(() => _pdf = bytes);

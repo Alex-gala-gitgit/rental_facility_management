@@ -98,7 +98,23 @@ void main() {
     tenancy
       ..active = true
       ..lastActiveDate = null;
-    store.tenantRequests.clear();
+    final settlement = example(
+      payslip: SettlementAttachment('receipt.png', Uint8List.fromList([1])),
+    );
+    store.tenantRequests
+      ..clear()
+      ..add(app.TenantRequest(
+        id: 'profile-refund-bank',
+        tenantId: tenant.id,
+        facilityId: facility.id,
+        title: 'Move-out',
+        message: '',
+        createdAt: DateTime(2026, 10, 1),
+        requestType: 'Move-out',
+        requestedMoveOutDate: settlement.moveOutDate,
+        bankName: 'Example Bank',
+        bankAccountNumber: '001234',
+      ));
     await tester.pumpWidget(app.RentalStoreScope(
       store: store,
       child: MaterialApp(
@@ -117,9 +133,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Initiate move-out'), findsOneWidget);
 
-    final settlement = example(
-      payslip: SettlementAttachment('receipt.png', Uint8List.fromList([1])),
-    );
     store.completeMoveOutRefund(tenancy, settlement);
     await tester.pumpAndSettle();
     expect(tenancy.active, isTrue);
@@ -132,6 +145,8 @@ void main() {
     );
     expect(page.readOnly, isTrue);
     expect(page.expectedReviewDate, settlement.moveOutDate);
+    expect(page.bankName, 'Example Bank');
+    expect(page.bankAccountNumber, '001234');
     expect(page.onInvoiceGenerated, isNull);
     expect(page.onCompleteRefund, isNull);
     expect(tester.takeException(), isNull);
@@ -213,6 +228,18 @@ void main() {
       settlementShareMessage(refundIssued: false),
       contains('temporary move-out settlement invoice'),
     );
+  });
+  test('missing refund bank details never mix conflicting accounts', () {
+    final original = example(bankName: 'Example Bank', isFinalInvoice: true);
+    expect(
+      original.fillMissingRefundBankDetails('Another Bank', '001234'),
+      same(original),
+    );
+    final repaired =
+        original.fillMissingRefundBankDetails('Example Bank', '001234');
+    expect(repaired.bankAccountNumber, '001234');
+    expect(repaired.isFinalInvoice, isTrue);
+    expect(repaired.balance, original.balance);
   });
   testWidgets('invoice click prepares PDF and offers preview and download without blank route', (tester) async {
     final persistence = DraftMemory()..saved = jsonEncode(example().toJson());
