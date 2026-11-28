@@ -86,6 +86,58 @@ MoveOutSettlement example(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('tenant profile offers read-only review once refund is complete',
+      (tester) async {
+    final store = app.RentalStore(now: DateTime(2026, 10, 28));
+    store.loginAs(app.UserRole.owner);
+    addTearDown(store.dispose);
+    final facility = store.ownerFacilities.first;
+    final tenancy =
+        store.tenancies.firstWhere((item) => item.facilityId == facility.id);
+    final tenant = store.userFor(tenancy.tenantId);
+    tenancy
+      ..active = true
+      ..lastActiveDate = null;
+    store.tenantRequests.clear();
+    await tester.pumpWidget(app.RentalStoreScope(
+      store: store,
+      child: MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => app.showTenantProfileDialog(
+                  context, tenant: tenant, tenancy: tenancy),
+              child: const Text('Open profile'),
+            ),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('Open profile'));
+    await tester.pumpAndSettle();
+    expect(find.text('Initiate move-out'), findsOneWidget);
+
+    final settlement = example(
+      payslip: SettlementAttachment('receipt.png', Uint8List.fromList([1])),
+    );
+    store.completeMoveOutRefund(tenancy, settlement);
+    await tester.pumpAndSettle();
+    expect(tenancy.active, isTrue);
+    expect(find.text('Initiate move-out'), findsNothing);
+    await tester.tap(find.text('View settlement'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final page = tester.widget<MoveOutSettlementPage>(
+      find.byType(MoveOutSettlementPage),
+    );
+    expect(page.readOnly, isTrue);
+    expect(page.expectedReviewDate, settlement.moveOutDate);
+    expect(page.onInvoiceGenerated, isNull);
+    expect(page.onCompleteRefund, isNull);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('completed request can leave the list while settlement stays open',
       (tester) async {
     final store = app.RentalStore(now: DateTime(2026, 11, 28));

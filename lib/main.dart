@@ -850,6 +850,9 @@ class Facility {
   String get address => '$addressLine, $postcode $city, $state';
 }
 
+const _completedMoveOutRefundRemark =
+    'Triggered by system because deposit refund completed.';
+
 class Tenancy {
   Tenancy({
     required this.id,
@@ -926,6 +929,9 @@ class Tenancy {
   DateTime? reactivatedAt;
   String? lifecycleNoticeAcknowledged;
   final List<TenancyContractVersion> contractHistory;
+
+  bool get hasCompletedMoveOutRefund =>
+      inactiveRemark == _completedMoveOutRefundRemark;
 
   bool get utilitiesFullyIncluded =>
       electricityPackage != UtilityPackage.excluded &&
@@ -5738,8 +5744,7 @@ class RentalStore extends ChangeNotifier {
         (request.status == 'Open' ||
             request.status == 'Accepted' ||
             request.status == 'In Progress')).toList();
-    if (requests.isEmpty && tenancy.inactiveRemark ==
-        'Triggered by system because deposit refund completed.') return;
+    if (requests.isEmpty && tenancy.hasCompletedMoveOutRefund) return;
     if (requests.any((request) => request.requestedMoveOutDate != null &&
         _dateOnly(request.requestedMoveOutDate!) != _dateOnly(settlement.moveOutDate))) {
       throw StateError('Move-out date changed. Refresh before completing.');
@@ -5753,7 +5758,7 @@ class RentalStore extends ChangeNotifier {
     tenancy
       ..lastActiveDate = _dateOnly(settlement.moveOutDate)
       ..inactiveReason = 'Tenancy completed'
-      ..inactiveRemark = 'Triggered by system because deposit refund completed.'
+      ..inactiveRemark = _completedMoveOutRefundRemark
       ..lifecycleNoticeAcknowledged = null;
     _applyDueTenancyLifecycleTransitions();
     _notify('${userFor(tenancy.tenantId).name} deposit refund completed. Tenancy ending recorded.');
@@ -16881,9 +16886,7 @@ class _OwnerRequestList extends StatelessWidget {
             ? null
             : (settlement, pdf, isFinal) => store.recordMoveOutInvoice(
                   request, settlement, pdf, isFinal: isFinal),
-        refundAlreadyCompleted: readOnly ||
-            tenancy.inactiveRemark ==
-                'Triggered by system because deposit refund completed.',
+        refundAlreadyCompleted: readOnly || tenancy.hasCompletedMoveOutRefund,
         onCompleteRefund: readOnly
             ? null
             : (settlement) async {
@@ -28991,6 +28994,43 @@ void showTenantProfileDialog(
       : moveOutRequests.first.requestedMoveOutDate!;
   final moveOutRequest =
       moveOutRequests.isEmpty ? null : moveOutRequests.first;
+
+  void openSettlement(BuildContext dialogContext, bool readOnly) {
+    final archivedDate = tenancy.lastActiveDate;
+    Navigator.of(dialogContext).push(MaterialPageRoute<void>(
+      builder: (_) => MoveOutSettlementPage(
+        tenantName: tenant.name,
+        propertyName: facility.name,
+        unitName: tenancy.unitName,
+        draftKey: '${store.currentUser!.id}_${tenancy.id}',
+        bankName: moveOutRequest?.bankName ?? '',
+        bankAccountNumber: moveOutRequest?.bankAccountNumber ?? '',
+        monthlyRent: tenancy.monthlyRent,
+        readOnly: readOnly,
+        refundAlreadyCompleted: readOnly,
+        expectedReviewDate: readOnly ? archivedDate : null,
+        onInvoiceGenerated: readOnly || moveOutRequest == null
+            ? null
+            : (settlement, pdf, isFinal) => store.recordMoveOutInvoice(
+                  moveOutRequest, settlement, pdf, isFinal: isFinal),
+        onCompleteRefund: readOnly
+            ? null
+            : (settlement) async {
+                store.completeMoveOutRefund(tenancy, settlement);
+                await store.flushPersistence();
+                await store.flushCloudPersistence(rethrowOnError: true);
+              },
+        tenantId: tenant.id,
+        tenancyId: tenancy.id,
+        facilityId: facility.id,
+        initialDate: readOnly ? archivedDate ?? settlementDate : settlementDate,
+        calculateElectricityCharge: (usage) =>
+            store.calculateElectricityChargeForFacility(facility, usage),
+        translate: (key) => _translateForLanguage(store.appLanguage, key),
+      ),
+    ));
+  }
+
   final paymentHistory = store
       .billsForTenant(tenant.id)
       .where((bill) =>
@@ -29576,43 +29616,10 @@ void showTenantProfileDialog(
         SizedBox(
           width: double.maxFinite,
           child: _TenantProfileDialogActions(
-            active: tenancy.active,
+            tenancy: tenancy,
             onEdit: () => showEditTenantProfileDialog(context, tenant, tenancy),
             onMoveOut: store.isOwner && store.canManage
-                ? () => Navigator.of(context).push(MaterialPageRoute<void>(
-                    builder: (_) => MoveOutSettlementPage(
-                      tenantName: tenant.name,
-                      propertyName: facility.name,
-                      unitName: tenancy.unitName,
-                      draftKey: '${store.currentUser!.id}_${tenancy.id}',
-                      bankName: moveOutRequest?.bankName ?? '',
-                      bankAccountNumber:
-                          moveOutRequest?.bankAccountNumber ?? '',
-                      monthlyRent: tenancy.monthlyRent,
-                      onInvoiceGenerated: moveOutRequest == null
-                          ? null
-                          : (settlement, pdf, isFinal) =>
-                              store.recordMoveOutInvoice(
-                                moveOutRequest,
-                                settlement,
-                                pdf,
-                                isFinal: isFinal,
-                              ),
-                      refundAlreadyCompleted: tenancy.inactiveRemark ==
-                          'Triggered by system because deposit refund completed.',
-                      onCompleteRefund: (settlement) async {
-                        store.completeMoveOutRefund(tenancy, settlement);
-                        await store.flushPersistence();
-                        await store.flushCloudPersistence(
-                            rethrowOnError: true);
-                      },
-                      tenantId: tenant.id, tenancyId: tenancy.id, facilityId: facility.id,
-                      initialDate: settlementDate,
-                      calculateElectricityCharge: (usage) => store.calculateElectricityChargeForFacility(facility, usage),
-                      translate: (key) =>
-                          _translateForLanguage(store.appLanguage, key),
-                    ),
-                  ))
+                ? (readOnly) => openSettlement(context, readOnly)
                 : null,
             onClose: () => Navigator.pop(context),
           ),
@@ -29624,21 +29631,22 @@ void showTenantProfileDialog(
 
 class _TenantProfileDialogActions extends StatelessWidget {
   const _TenantProfileDialogActions({
-    required this.active,
+    required this.tenancy,
     required this.onEdit,
     required this.onClose,
     this.onMoveOut,
   });
 
-  final bool active;
+  final Tenancy tenancy;
   final VoidCallback onEdit;
   final VoidCallback onClose;
-  final VoidCallback? onMoveOut;
+  final ValueChanged<bool>? onMoveOut;
 
   @override
   Widget build(BuildContext context) {
+    final refundCompleted = tenancy.hasCompletedMoveOutRefund;
     final edit = FilledButton.icon(
-      onPressed: active ? onEdit : null,
+      onPressed: tenancy.active ? onEdit : null,
       icon: const Icon(Icons.edit_rounded),
       label: Text(tr(context, 'Edit / Extend Tenancy')),
       style: FilledButton.styleFrom(
@@ -29655,48 +29663,54 @@ class _TenantProfileDialogActions extends StatelessWidget {
       child: Text(tr(context, 'Close')),
     );
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (onMoveOut != null) {
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(children: [
-                Expanded(child: SizedBox(height: 48, child: edit)),
-                const SizedBox(width: 8),
-                Expanded(child: SizedBox(height: 48, child: FilledButton.icon(
-                  onPressed: onMoveOut,
-                  icon: const Icon(Icons.logout_rounded),
-                  label: Text(tr(context, 'Initiate move-out'), textAlign: TextAlign.center),
-                  style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8)),
-                ))),
-              ]),
-              const SizedBox(height: 4),
-              close,
-            ],
-          );
-        }
-        if (constraints.maxWidth < 520) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              edit,
-              const SizedBox(height: 4),
-              close,
-            ],
-          );
-        }
-        return Row(
-          children: [
-            const Spacer(),
-            close,
+    final openMoveOut = onMoveOut;
+    if (openMoveOut != null) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(children: [
+            Expanded(child: SizedBox(height: 48, child: edit)),
             const SizedBox(width: 8),
-            edit,
-          ],
-        );
-      },
+            Expanded(
+              child: SizedBox(
+                height: 48,
+                child: FilledButton.icon(
+                  onPressed: () =>
+                      openMoveOut(tenancy.hasCompletedMoveOutRefund),
+                  icon: Icon(refundCompleted
+                      ? Icons.visibility_outlined
+                      : Icons.logout_rounded),
+                  label: Text(
+                    tr(context, refundCompleted
+                        ? 'View settlement'
+                        : 'Initiate move-out'),
+                    textAlign: TextAlign.center,
+                  ),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                  ),
+                ),
+              ),
+            ),
+          ]),
+          const SizedBox(height: 4),
+          close,
+        ],
+      );
+    }
+    if (MediaQuery.sizeOf(context).width < 576) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [edit, const SizedBox(height: 4), close],
+      );
+    }
+    return OverflowBar(
+      alignment: MainAxisAlignment.end,
+      spacing: 8,
+      children: [close, edit],
     );
   }
 }
@@ -35261,6 +35275,7 @@ String _translateForLanguage(AppLanguage language, String key) {
   if (language == AppLanguage.english) return key;
   const chinese = <String, String>{
     'Initiate move-out': '发起搬出结算',
+    'View settlement': '查看结算',
     'Move-out settlement invoice': '搬出结算发票',
     'No saved settlement details are available.': '没有可查看的已保存结算详情。',
     'The saved PDF is unavailable.': '无法获取已保存的 PDF。',
@@ -35440,6 +35455,7 @@ String _translateForLanguage(AppLanguage language, String key) {
   };
   const malay = <String, String>{
     'Initiate move-out': 'Mulakan penyelesaian keluar',
+    'View settlement': 'Lihat penyelesaian',
     'Move-out settlement invoice': 'Invois penyelesaian keluar',
     'No saved settlement details are available.':
         'Tiada butiran penyelesaian yang disimpan.',
