@@ -551,6 +551,68 @@ class _MoveOutSettlementPageState extends State<MoveOutSettlementPage> {
                     ?.copyWith(fontWeight: FontWeight.w700)),
             ...children,
           ])));
+
+  Future<void> _previewAttachment(SettlementAttachment file, bool meter) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        insetPadding: const EdgeInsets.all(16),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 900, maxHeight: 900),
+          child: SizedBox(
+            width: MediaQuery.sizeOf(dialogContext).width,
+            height: MediaQuery.sizeOf(dialogContext).height * 0.82,
+            child: Column(
+              children: [
+                ListTile(
+                  title: Text(
+                    t(meter ? 'Final meter reading' : 'Payslip attachment'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    file.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: IconButton(
+                    key: const Key('settlement-attachment-preview-close'),
+                    tooltip: t('Close'),
+                    onPressed: () => Navigator.pop(dialogContext),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: ColoredBox(
+                    color: Colors.black,
+                    child: InteractiveViewer(
+                      key:
+                          const Key('settlement-attachment-interactive-viewer'),
+                      minScale: 0.8,
+                      maxScale: 5,
+                      child: Center(
+                        child: Image.memory(
+                          file.bytes,
+                          fit: BoxFit.contain,
+                          errorBuilder: (_, __, ___) => const Icon(
+                            Icons.broken_image_outlined,
+                            size: 72,
+                            color: Colors.white70,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _attachment(bool meter) {
     final file = meter ? _meter : _payslip;
     return Padding(
@@ -568,7 +630,28 @@ class _MoveOutSettlementPageState extends State<MoveOutSettlementPage> {
                       onPressed: _busy ? null : () => _upload(meter),
                       child: Text(t(file == null ? 'Upload' : 'Replace')))),
           if (file != null) ...[
-            Image.memory(file.bytes, height: 120, fit: BoxFit.contain),
+            Tooltip(
+              message: t('Tap to enlarge'),
+              child: InkWell(
+                key: ValueKey(meter
+                    ? 'settlement-meter-attachment-preview'
+                    : 'settlement-payslip-attachment-preview'),
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => _previewAttachment(file, meter),
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Image.memory(
+                    file.bytes,
+                    height: 120,
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, __, ___) => const Icon(
+                      Icons.broken_image_outlined,
+                      size: 72,
+                    ),
+                  ),
+                ),
+              ),
+            ),
             if (!widget.readOnly)
               TextButton(
                   onPressed: _busy

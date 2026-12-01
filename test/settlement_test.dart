@@ -412,6 +412,46 @@ void main() {
     await tester.pump();
     expect(completionCalls, 0);
   });
+  testWidgets('payslip attachment opens a zoomable full-size preview',
+      (tester) async {
+    final payslipBytes = Uint8List.fromList(
+        images.encodePng(images.Image(width: 20, height: 30)));
+    final persistence = DraftMemory()
+      ..saved = jsonEncode(example(
+        payslip: SettlementAttachment('refund-proof.png', payslipBytes),
+      ).toJson());
+    await tester.pumpWidget(MaterialApp(
+        home: MoveOutSettlementPage(
+      tenantName: 'Miki',
+      propertyName: 'Skyawani 2',
+      unitName: '3903',
+      draftKey: 'payslip-preview-test',
+      initialDate: DateTime(2026, 10, 30),
+      translate: (key) => key,
+      persistence: persistence,
+      calculateElectricityCharge: (usage) => usage,
+    )));
+    await tester.pumpAndSettle();
+
+    final preview = find.byKey(
+        const ValueKey('settlement-payslip-attachment-preview'));
+    await tester.ensureVisible(preview);
+    await tester.tap(preview);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(
+        const Key('settlement-attachment-interactive-viewer')), findsOneWidget);
+    final viewer = tester.widget<InteractiveViewer>(find.byKey(
+        const Key('settlement-attachment-interactive-viewer')));
+    expect(viewer.maxScale, 5);
+    expect(find.text('refund-proof.png'), findsNWidgets(2));
+
+    await tester.tap(find.byKey(
+        const Key('settlement-attachment-preview-close')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(
+        const Key('settlement-attachment-interactive-viewer')), findsNothing);
+  });
   test(
       'shared app money formatter limits decimals and normalizes leading zeros',
       () {
