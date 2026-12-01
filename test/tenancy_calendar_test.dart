@@ -24,7 +24,10 @@ void main() {
             home: Scaffold(
                 body: SingleChildScrollView(child: TenancyCalendar())))));
     expect(find.text('Tenancy calendar'), findsOneWidget);
-    expect(find.text('No events for these dates.'), findsOneWidget);
+    // The current month can contain nationwide holidays, so the empty-state
+    // message is date-dependent. Assert the stable calendar content instead.
+    expect(find.byKey(const Key('calendar_date_grid_border')), findsOneWidget);
+    expect(find.text('This month'), findsOneWidget);
     await tester.tap(find.byTooltip('Next month'));
     await tester.pump();
     expect(tester.takeException(), isNull);
