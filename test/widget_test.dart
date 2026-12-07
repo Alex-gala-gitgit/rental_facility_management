@@ -948,7 +948,7 @@ void main() {
 
   testWidgets('review agreement action opens the saved file preview',
       (tester) async {
-    await tester.binding.setSurfaceSize(const Size(900, 900));
+    await tester.binding.setSurfaceSize(const Size(375, 630));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final store = RentalStore(seedDemoData: false);
     final tenant = AppUser(
@@ -983,7 +983,7 @@ void main() {
       internetCharge: 0,
       leaseStart: DateTime(2026, 1, 1),
       leaseEnd: DateTime(2026, 12, 31),
-      agreementFileName: 'agreement.txt',
+      agreementFileName: 'Tenancy_Agreement_Extension_Unit_3903.txt',
       agreementBytes: Uint8List.fromList(const [1, 2, 3]),
     );
 
@@ -1010,6 +1010,9 @@ void main() {
 
     await tester.tap(find.text('Review'));
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Close').hitTestable(), findsOneWidget);
+    await tester.ensureVisible(find.text('Open Agreement File'));
     await tester.tap(find.text('Open Agreement File'));
     await tester.pumpAndSettle();
 

@@ -2,6 +2,23 @@ import 'dart:convert';
 import 'dart:html' as html;
 import 'dart:typed_data';
 
+void openSavedPdfInBrowser(Uint8List bytes) {
+  final url =
+      html.Url.createObjectUrlFromBlob(html.Blob([bytes], 'application/pdf'));
+  try {
+    // Open the ready file directly from the tap, before Safari loses the gesture.
+    final html.WindowBase? tab = html.window.open(url, '_blank');
+    if (tab == null) throw StateError('The browser blocked the PDF tab.');
+  } catch (_) {
+    html.Url.revokeObjectUrl(url);
+    rethrow;
+  }
+  Future<void>.delayed(
+    const Duration(minutes: 5),
+    () => html.Url.revokeObjectUrl(url),
+  );
+}
+
 Future<void> openPdfDocument({
   required String fileName,
   required Future<Uint8List> Function() build,
