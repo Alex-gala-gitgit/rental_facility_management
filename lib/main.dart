@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:excel/excel.dart' as xlsx;
@@ -21380,6 +21381,20 @@ void showTenantAgreementFileDialog(
   BuildContext context,
   Tenancy tenancy,
 ) {
+  final bytes = tenancy.agreementBytes;
+  final fileName = tenancy.agreementFileName;
+  if (kIsWeb && bytes != null && bytes.isNotEmpty && isPdfFileName(fileName)) {
+    try {
+      openSavedPdfInBrowser(bytes);
+    } catch (_) {
+      unawaited(downloadBytesFile(
+        fileName: fileName!,
+        mimeType: 'application/pdf',
+        bytes: bytes,
+      ));
+    }
+    return;
+  }
   showDialog<void>(
     context: context,
     builder: (dialogContext) => Dialog(
@@ -28100,20 +28115,27 @@ void showReviewTenancyAgreementDialog(
   required Tenancy tenancy,
   required Facility facility,
 }) {
-  final hasAgreement = tenancy.agreementFileName != null;
+  final fileName = tenancy.agreementFileName;
+  final bytes = tenancy.agreementBytes;
+  final hasAgreement = fileName != null;
+  final canDownloadPdf = kIsWeb &&
+      fileName != null &&
+      isPdfFileName(fileName) &&
+      bytes != null &&
+      bytes.isNotEmpty;
   showDialog<void>(
     context: context,
     builder: (dialogContext) => AlertDialog(
-      icon: Icon(
-        hasAgreement ? Icons.description_rounded : Icons.file_present_rounded,
-      ),
-      title: Text(hasAgreement ? 'Review Tenancy Agreement' : 'No Agreement'),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+      title: Text(tr(dialogContext,
+          hasAgreement ? 'Review Tenancy Agreement' : 'No Agreement')),
       content: SizedBox(
-        width: 520,
-        child: hasAgreement
+        width: 480,
+        child: SingleChildScrollView(
+          child: hasAgreement
             ? Column(
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   ProfileInfoRow(label: 'Tenant', value: tenant.name),
                   ProfileInfoRow(label: 'Facility', value: facility.name),
@@ -28125,7 +28147,8 @@ void showReviewTenancyAgreementDialog(
                   ),
                   ProfileInfoRow(
                     label: 'Agreement file',
-                    value: tenancy.agreementFileName!,
+                    value: fileName,
+                    stack: true,
                   ),
                   ProfileInfoRow(
                     label: 'Uploaded',
@@ -28140,18 +28163,29 @@ void showReviewTenancyAgreementDialog(
                       tenancy,
                     ),
                     icon: const Icon(Icons.open_in_new_rounded),
-                    label: const Text('Open Agreement File'),
+                    label: Text(tr(dialogContext, 'Open Agreement File')),
                   ),
+                  if (canDownloadPdf)
+                    TextButton.icon(
+                      onPressed: () => downloadBytesFile(
+                        fileName: fileName,
+                        mimeType: 'application/pdf',
+                        bytes: bytes,
+                      ),
+                      icon: const Icon(Icons.download_rounded),
+                      label: Text(tr(dialogContext, 'Download PDF')),
+                    ),
                 ],
               )
             : const Text(
                 'Upload the tenancy agreement first, then return here to review its contract details and file.',
               ),
+        ),
       ),
       actions: [
-        FilledButton(
+        TextButton(
           onPressed: () => Navigator.pop(dialogContext),
-          child: const Text('Close'),
+          child: Text(tr(dialogContext, 'Close')),
         ),
       ],
     ),
@@ -34565,17 +34599,19 @@ class ProfileInfoRow extends StatelessWidget {
   const ProfileInfoRow({
     required this.label,
     required this.value,
+    this.stack = false,
     super.key,
   });
 
   final String label;
   final String value;
+  final bool stack;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final stacked = constraints.maxWidth < 260;
+          final stacked = stack || constraints.maxWidth < 260;
         final labelText = Text(
           tr(context, label),
           style: const TextStyle(
@@ -36544,6 +36580,11 @@ String _translateForLanguage(AppLanguage language, String key) {
     'No tenancy agreement is assigned yet.': '目前尚未分配租赁协议。',
     'Agreement file not uploaded': '尚未上传协议文件',
     'View agreement file': '查看协议文件',
+    'Review Tenancy Agreement': '查看租赁协议',
+    'No Agreement': '暂无租赁协议',
+    'Open Agreement File': '打开协议文件',
+    'Uploaded': '上传时间',
+    'Date unavailable': '日期不详',
     'No active requests': '没有进行中的请求',
     'Create a request whenever you need owner assistance.': '需要业主协助时，请建立请求。',
     'Closed requests will appear here.': '已关闭的请求会显示在这里。',
@@ -36721,6 +36762,11 @@ String _translateForLanguage(AppLanguage language, String key) {
         'Belum ada perjanjian sewaan diberikan.',
     'Agreement file not uploaded': 'Fail perjanjian belum dimuat naik',
     'View agreement file': 'Lihat fail perjanjian',
+    'Review Tenancy Agreement': 'Semak perjanjian sewaan',
+    'No Agreement': 'Tiada perjanjian',
+    'Open Agreement File': 'Buka fail perjanjian',
+    'Uploaded': 'Masa muat naik',
+    'Date unavailable': 'Tarikh tidak tersedia',
     'No active requests': 'Tiada permintaan aktif',
     'Create a request whenever you need owner assistance.':
         'Cipta permintaan apabila anda memerlukan bantuan pemilik.',
