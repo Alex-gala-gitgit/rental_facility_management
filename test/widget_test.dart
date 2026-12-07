@@ -881,6 +881,141 @@ void main() {
     expect(isValidSexInput('unknown'), isFalse);
   });
 
+  test('tenancy period derives an inclusive end date', () {
+    expect(
+      tenancyEndForPeriod(DateTime(2026, 1, 15), 6),
+      DateTime(2026, 7, 14),
+    );
+    expect(
+      tenancyEndForPeriod(DateTime(2026, 8, 31), 6),
+      DateTime(2027, 2, 28),
+    );
+    expect(
+      tenancyEndForPeriod(DateTime(2024, 2, 29), 12),
+      DateTime(2025, 2, 28),
+    );
+  });
+
+  testWidgets('new tenant form uses tenancy period and spaced utility fields',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(900, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final store = RentalStore(now: DateTime(2026, 12, 7));
+    store.loginAs(UserRole.owner);
+    enableTestOwnerFeatures(store);
+    final facility = store.facilities.first;
+
+    await tester.pumpWidget(
+      RentalStoreScope(
+        store: store,
+        child: MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showAddTenantDialog(context, facility),
+                child: const Text('Add tenant'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Add tenant'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Lease End'), findsNothing);
+    expect(find.text('Tenancy Period'), findsOneWidget);
+    expect(find.text('12 months'), findsOneWidget);
+    final responsibility =
+        find.byKey(const Key('new_tenant_electricity_responsibility'));
+    final invoiceMode =
+        find.byKey(const Key('new_tenant_electricity_invoice_mode'));
+    expect(responsibility, findsOneWidget);
+    expect(invoiceMode, findsOneWidget);
+    expect(
+      tester.getTopLeft(invoiceMode).dy -
+          tester.getBottomLeft(responsibility).dy,
+      greaterThanOrEqualTo(14),
+    );
+
+    await tester.tap(find.byKey(const Key('new_tenant_tenancy_period')));
+    await tester.pumpAndSettle();
+    for (final months in const [6, 12, 18, 24]) {
+      expect(find.text('$months months'), findsWidgets);
+    }
+  });
+
+  testWidgets('review agreement action opens the saved file preview',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(900, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final store = RentalStore(seedDemoData: false);
+    final tenant = AppUser(
+      id: 'tenant-preview',
+      name: 'Preview Tenant',
+      email: 'preview@example.com',
+      role: UserRole.tenant,
+    );
+    final facility = Facility(
+      id: 'facility-preview',
+      ownerId: 'owner-preview',
+      name: 'Preview Facility',
+      addressLine: '1 Preview Road',
+      postcode: '30000',
+      city: 'Ipoh',
+      state: 'Perak',
+      installmentAmount: 0,
+      maintenanceFee: 0,
+      insuranceFee: 0,
+    );
+    final tenancy = Tenancy(
+      id: 'tenancy-preview',
+      facilityId: facility.id,
+      tenantId: tenant.id,
+      unitName: 'A-1',
+      monthlyRent: 1000,
+      electricityPackage: UtilityPackage.excluded,
+      electricityCharge: 0,
+      waterPackage: UtilityPackage.excluded,
+      waterCharge: 0,
+      internetPackage: UtilityPackage.included,
+      internetCharge: 0,
+      leaseStart: DateTime(2026, 1, 1),
+      leaseEnd: DateTime(2026, 12, 31),
+      agreementFileName: 'agreement.txt',
+      agreementBytes: Uint8List.fromList(const [1, 2, 3]),
+    );
+
+    await tester.pumpWidget(
+      RentalStoreScope(
+        store: store,
+        child: MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showReviewTenancyAgreementDialog(
+                  context,
+                  tenant: tenant,
+                  tenancy: tenancy,
+                  facility: facility,
+                ),
+                child: const Text('Review'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open Agreement File'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('This agreement format is unsupported.'), findsOneWidget);
+  });
+
   test('Malaysia postcode dataset includes complete Ipoh coverage', () {
     final ipohPostcodes = malaysiaPostcodesFor('Perak', 'Ipoh');
 

@@ -23935,8 +23935,8 @@ void showAddTenantDialog(BuildContext context, Facility facility) {
   final unitName = TextEditingController();
   final monthlyRent = TextEditingController();
   final leaseStart = TextEditingController();
-  final leaseEnd = TextEditingController();
   final carParkDetails = TextEditingController();
+  var tenancyPeriodMonths = 12;
   var electricityPackage = UtilityPackage.excluded;
   var electricityBillingMode = ElectricityBillingMode.airConditionerOnly;
   var waterIncluded = false;
@@ -23955,7 +23955,6 @@ void showAddTenantDialog(BuildContext context, Facility facility) {
   String? unitNameError;
   String? monthlyRentError;
   String? leaseStartError;
-  String? leaseEndError;
 
   showDialog<void>(
     context: context,
@@ -24152,34 +24151,35 @@ void showAddTenantDialog(BuildContext context, Facility facility) {
                       lastDate: DateTime(2100),
                       initialDate: store.currentMonth,
                       errorText: leaseStartError,
-                      onSelected: (selected) => setDialogState(() {
-                        leaseStartError = null;
-                        final currentEnd = parseDateInput(leaseEnd.text);
-                        if (currentEnd != null &&
-                            currentEnd.isBefore(selected)) {
-                          leaseEnd.clear();
-                          leaseEndError =
-                              'Choose an end date after the lease start.';
-                        }
-                      }),
+                      onSelected: (_) =>
+                          setDialogState(() => leaseStartError = null),
                     ),
-                    second: AppDatePickerField(
-                      controller: leaseEnd,
-                      label: 'Lease End',
-                      firstDate:
-                          parseDateInput(leaseStart.text) ?? DateTime(2000),
-                      lastDate: DateTime(2100),
-                      initialDate: parseDateInput(leaseStart.text)?.add(
-                            const Duration(days: 365),
-                          ) ??
-                          DateTime(store.currentMonth.year + 1),
-                      errorText: leaseEndError,
-                      onSelected: (_) => setDialogState(
-                        () => leaseEndError = null,
+                    second: DropdownButtonFormField<int>(
+                      key: const Key('new_tenant_tenancy_period'),
+                      isExpanded: true,
+                      value: tenancyPeriodMonths,
+                      decoration: const InputDecoration(
+                        labelText: 'Tenancy Period',
                       ),
+                      items: const [6, 12, 18, 24]
+                          .map(
+                            (months) => DropdownMenuItem(
+                              value: months,
+                              child: Text('$months months'),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (value) {
+                        if (value != null) {
+                          setDialogState(() => tenancyPeriodMonths = value);
+                        }
+                      },
                     ),
                   ),
+                  const SizedBox(height: 14),
                   DropdownButtonFormField<UtilityPackage>(
+                    key: const Key('new_tenant_electricity_responsibility'),
+                    isExpanded: true,
                     value: electricityPackage,
                     decoration: const InputDecoration(
                       labelText: 'Electricity responsibility',
@@ -24204,8 +24204,11 @@ void showAddTenantDialog(BuildContext context, Facility facility) {
                       }
                     },
                   ),
-                  if (electricityPackage == UtilityPackage.excluded)
+                  if (electricityPackage == UtilityPackage.excluded) ...[
+                    const SizedBox(height: 14),
                     DropdownButtonFormField<ElectricityBillingMode>(
+                      key: const Key('new_tenant_electricity_invoice_mode'),
+                      isExpanded: true,
                       value: electricityBillingMode,
                       decoration: const InputDecoration(
                         labelText: 'Electricity shown on invoice',
@@ -24228,6 +24231,7 @@ void showAddTenantDialog(BuildContext context, Facility facility) {
                         }
                       },
                     ),
+                  ],
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Water included'),
@@ -24267,7 +24271,12 @@ void showAddTenantDialog(BuildContext context, Facility facility) {
               onPressed: () async {
                 final parsedDateOfBirth = parseDateInput(dateOfBirth.text);
                 final parsedLeaseStart = parseDateInput(leaseStart.text);
-                final parsedLeaseEnd = parseDateInput(leaseEnd.text);
+                final parsedLeaseEnd = parsedLeaseStart == null
+                    ? null
+                    : tenancyEndForPeriod(
+                        parsedLeaseStart,
+                        tenancyPeriodMonths,
+                      );
                 final addressComplete =
                     originAddressLine1.text.trim().isNotEmpty &&
                         selectedOriginState != null &&
@@ -24314,12 +24323,6 @@ void showAddTenantDialog(BuildContext context, Facility facility) {
                   leaseStartError = parsedLeaseStart == null
                       ? 'Use a real date in DD/MM/YYYY format.'
                       : null;
-                  leaseEndError = parsedLeaseEnd == null
-                      ? 'Use a real date in DD/MM/YYYY format.'
-                      : parsedLeaseStart != null &&
-                              parsedLeaseEnd.isBefore(parsedLeaseStart)
-                          ? 'Lease end cannot be before lease start.'
-                          : null;
                 });
                 if ([
                   fullNameError,
@@ -24331,7 +24334,6 @@ void showAddTenantDialog(BuildContext context, Facility facility) {
                   unitNameError,
                   monthlyRentError,
                   leaseStartError,
-                  leaseEndError,
                 ].any((error) => error != null)) {
                   return;
                 }
@@ -28133,7 +28135,10 @@ void showReviewTenancyAgreementDialog(
                   ),
                   const SizedBox(height: 12),
                   FilledButton.tonalIcon(
-                    onPressed: () {},
+                    onPressed: () => showTenantAgreementFileDialog(
+                      dialogContext,
+                      tenancy,
+                    ),
                     icon: const Icon(Icons.open_in_new_rounded),
                     label: const Text('Open Agreement File'),
                   ),
@@ -37303,6 +37308,30 @@ DateTime? parseDateInput(String text) {
     return null;
   }
   return parsed;
+}
+
+DateTime tenancyEndForPeriod(DateTime leaseStart, int periodMonths) {
+  assert(periodMonths > 0);
+  final targetMonthIndex = leaseStart.month - 1 + periodMonths;
+  final targetYear = leaseStart.year + targetMonthIndex ~/ 12;
+  final targetMonth = targetMonthIndex % 12 + 1;
+  final startMonthLastDay = DateTime(
+    leaseStart.year,
+    leaseStart.month + 1,
+    0,
+  ).day;
+  final targetMonthLastDay = DateTime(targetYear, targetMonth + 1, 0).day;
+
+  if (leaseStart.day == startMonthLastDay) {
+    return DateTime(targetYear, targetMonth, targetMonthLastDay);
+  }
+
+  final anniversary = DateTime(
+    targetYear,
+    targetMonth,
+    math.min(leaseStart.day, targetMonthLastDay),
+  );
+  return anniversary.subtract(const Duration(days: 1));
 }
 
 void showValidationMessage(BuildContext context, String message) {
