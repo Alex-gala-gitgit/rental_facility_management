@@ -41,6 +41,29 @@ class FakeWorkspaceService extends SupabaseWorkspaceService {
   Map<String, dynamic>? ownerSnapshot;
   final Map<String, Map<String, dynamic>> tenantSnapshots = {};
   final Map<String, String> tenantSnapshotOwnerIds = {};
+  final Map<String, Uint8List> agreementFiles = {};
+  bool rejectAgreementUpload = false;
+
+  @override
+  Future<OwnerAccessConfig?> readOwnerAccessConfig(String ownerId) async => null;
+
+  @override
+  Future<List<OwnerCloudNotification>> readOwnerNotifications(
+    String ownerId, {
+    int limit = 100,
+  }) async =>
+      [];
+
+  @override
+  Future<void> uploadTenancyAgreement(
+      String path, Uint8List bytes, String contentType) async {
+    if (rejectAgreementUpload) throw StateError('Upload failed');
+    agreementFiles[path] = bytes;
+  }
+
+  @override
+  Future<Uint8List> downloadTenancyAgreement(String path) async =>
+      agreementFiles[path]!;
 
   @override
   Future<Map<String, dynamic>?> readOwnerSnapshot(String ownerId) async =>
@@ -1017,6 +1040,52 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('This agreement format is unsupported.'), findsOneWidget);
+  });
+
+  test('agreement uploads survive cloud restore and rejected replacements',
+      () async {
+    final persistence = TestPersistence();
+    final seed = RentalStore(persistence: persistence);
+    addTearDown(seed.dispose);
+    await seed.initializePersistence();
+    seed.loginAs(UserRole.owner);
+    await seed.flushPersistence();
+    final profile = CloudProfile(
+      id: seed.currentUser!.id,
+      email: seed.currentUser!.email,
+      fullName: seed.currentUser!.name,
+      role: 'owner',
+    );
+    final workspace = FakeWorkspaceService(
+        jsonDecode(persistence.snapshot!) as Map<String, dynamic>);
+    final store = RentalStore(seedDemoData: false, cloudWorkspace: workspace);
+    addTearDown(store.dispose);
+    await store.restoreCloudWorkspace(profile);
+    final tenancy = store.tenancies.first;
+    final tenant = store.userFor(tenancy.tenantId);
+    final bytes = Uint8List.fromList([37, 80, 68, 70, 45]);
+    await store.updateTenancyAgreement(tenancy, 'lease.pdf', bytes);
+    final path = tenancy.agreementStoragePath!;
+    expect(await workspace.downloadTenancyAgreement(path), bytes);
+    final tenantTenancies = workspace.tenantSnapshots[tenant.email]!['tenancies']
+        as List<dynamic>;
+    expect(
+      tenantTenancies.singleWhere((item) => item['id'] == tenancy.id)
+          ['agreementStoragePath'],
+      path,
+    );
+    workspace.rejectAgreementUpload = true;
+    await expectLater(
+      store.updateTenancyAgreement(tenancy, 'replacement.pdf', bytes),
+      throwsStateError,
+    );
+    expect(tenancy.agreementStoragePath, path);
+    expect(tenancy.agreementFileName, 'lease.pdf');
+    await store.restoreCloudWorkspace(profile);
+    final restored = store.tenancies.singleWhere((item) => item.id == tenancy.id);
+    expect(restored.agreementFileName, 'lease.pdf');
+    expect(restored.agreementStoragePath, path);
+    expect(restored.agreementBytes, isNull);
   });
 
   test('Malaysia postcode dataset includes complete Ipoh coverage', () {

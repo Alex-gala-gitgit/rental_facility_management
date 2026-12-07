@@ -876,6 +876,7 @@ class Tenancy {
     this.agreementFileName,
     this.agreementUploadedAt,
     this.agreementBytes,
+    this.agreementStoragePath,
     this.active = true,
     this.lastActiveDate,
     this.inactiveReason = '',
@@ -923,6 +924,7 @@ class Tenancy {
   String? agreementFileName;
   DateTime? agreementUploadedAt;
   Uint8List? agreementBytes;
+  String? agreementStoragePath;
   bool active;
   DateTime? lastActiveDate;
   String inactiveReason;
@@ -6086,15 +6088,45 @@ class RentalStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  void updateTenancyAgreement(
+  Future<void> updateTenancyAgreement(
     Tenancy tenancy,
     String fileName,
     Uint8List bytes,
-  ) {
+  ) async {
     if (isReadOnlyObserver) return;
+    final extension = fileName.split('.').last.toLowerCase();
+    final contentType = const {
+      'pdf': 'application/pdf',
+      'jpg': 'image/jpeg',
+      'jpeg': 'image/jpeg',
+      'png': 'image/png',
+      'webp': 'image/webp',
+      'gif': 'image/gif',
+    }[extension];
+    if (contentType == null || bytes.isEmpty || bytes.length > 10 * 1024 * 1024) {
+      throw StateError('Choose a PDF, JPG, PNG, WebP or GIF up to 10 MB.');
+    }
+    final profile = cloudProfile;
+    final workspace = cloudWorkspace;
+    String? path;
+    if (profile != null && workspace != null) {
+      if (profile.role != 'owner' || !tenancies.contains(tenancy)) {
+        throw StateError('Only the owner can save agreements.');
+      }
+      final version =
+          '${DateTime.now().microsecondsSinceEpoch}_${math.Random.secure().nextInt(1 << 30)}';
+      path = '${profile.id}/${Uri.encodeComponent(tenancy.id)}/$version.$extension';
+      await workspace.uploadTenancyAgreement(path, bytes, contentType);
+      if (cloudProfile?.id != profile.id || !tenancies.contains(tenancy)) {
+        throw StateError('The workspace changed. Reopen the tenancy and try again.');
+      }
+    }
     tenancy.agreementFileName = fileName;
     tenancy.agreementUploadedAt = DateTime.now();
     tenancy.agreementBytes = bytes;
+    tenancy.agreementStoragePath = path;
+    await flushPersistence();
+    await flushCloudPersistence(rethrowOnError: true);
     final tenant = userFor(tenancy.tenantId);
     _notify('Tenancy agreement uploaded for ${tenant.name}.');
     notifyListeners();
@@ -7024,6 +7056,7 @@ class RentalStore extends ChangeNotifier {
                   'carParkIncluded': tenancy.carParkIncluded,
                   'carParkDetails': tenancy.carParkDetails,
                   'agreementFileName': tenancy.agreementFileName,
+                  'agreementStoragePath': tenancy.agreementStoragePath,
                   'agreementUploadedAt': _date(tenancy.agreementUploadedAt),
                   'agreementBytesBase64':
                       !includeBinaryData || tenancy.agreementBytes == null
@@ -7450,6 +7483,7 @@ class RentalStore extends ChangeNotifier {
             carParkIncluded: item['carParkIncluded'] as bool? ?? false,
             carParkDetails: item['carParkDetails'] as String? ?? 'Not included',
             agreementFileName: item['agreementFileName'] as String?,
+            agreementStoragePath: item['agreementStoragePath'] as String?,
             agreementUploadedAt: _parseDate(item['agreementUploadedAt']),
             agreementBytes: item['agreementBytesBase64'] == null
                 ? null
@@ -21390,8 +21424,8 @@ class _TenantSelfProfileDialogState extends State<_TenantSelfProfileDialog> {
               ...widget.tenancies.map((tenancy) {
                 final facility = store.facilityFor(tenancy.facilityId);
                 final hasAgreement = tenancy.agreementFileName != null &&
-                    tenancy.agreementBytes != null &&
-                    tenancy.agreementBytes!.isNotEmpty;
+                    (tenancy.agreementStoragePath != null ||
+                        tenancy.agreementBytes?.isNotEmpty == true);
                 return Card(
                   margin: const EdgeInsets.only(bottom: 10),
                   clipBehavior: Clip.antiAlias,
@@ -21475,12 +21509,28 @@ class _TenantSelfProfileDialogState extends State<_TenantSelfProfileDialog> {
   }
 }
 
-void showTenantAgreementFileDialog(
+Future<void> showTenantAgreementFileDialog(
   BuildContext context,
   Tenancy tenancy,
-) {
+) async {
   final bytes = tenancy.agreementBytes;
   final fileName = tenancy.agreementFileName;
+  final path = tenancy.agreementStoragePath;
+  final workspace = RentalStoreScope.of(context).cloudWorkspace;
+  if (kIsWeb && path != null && workspace != null && isPdfFileName(fileName)) {
+    try {
+      await openIssuedPdfDocument(
+        fileName: fileName!,
+        resolveUrl: () => workspace.tenancyAgreementUrl(path),
+        build: () => workspace.downloadTenancyAgreement(path),
+      );
+    } catch (_) {
+      if (!context.mounted) return;
+      showValidationMessage(context,
+          'The saved agreement could not be opened. Try again or allow pop-ups.');
+    }
+    return;
+  }
   if (kIsWeb && bytes != null && bytes.isNotEmpty && isPdfFileName(fileName)) {
     try {
       openSavedPdfInBrowser(bytes);
@@ -21493,7 +21543,11 @@ void showTenantAgreementFileDialog(
     }
     return;
   }
-  showDialog<void>(
+  final download = (bytes == null || bytes.isEmpty) &&
+          workspace != null && path != null
+      ? workspace.downloadTenancyAgreement(path)
+      : null;
+  await showDialog<void>(
     context: context,
     builder: (dialogContext) => Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 18),
@@ -21530,7 +21584,25 @@ void showTenantAgreementFileDialog(
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.all(12),
-                child: _TenantAgreementInlinePreview(tenancy: tenancy),
+                child: download == null
+                    ? _TenantAgreementInlinePreview(tenancy: tenancy)
+                    : FutureBuilder<Uint8List>(
+                        future: download,
+                        builder: (context, snapshot) {
+                          if (snapshot.hasError) {
+                            return const Center(
+                              child: Text('Could not load the agreement. Close this preview and try again.'),
+                            );
+                          }
+                          if (!snapshot.hasData) {
+                            return const Center(child: CircularProgressIndicator());
+                          }
+                          return _TenantAgreementInlinePreview(
+                            tenancy: tenancy,
+                            downloadedBytes: snapshot.data,
+                          );
+                        },
+                      ),
               ),
             ),
           ],
@@ -21541,13 +21613,14 @@ void showTenantAgreementFileDialog(
 }
 
 class _TenantAgreementInlinePreview extends StatelessWidget {
-  const _TenantAgreementInlinePreview({required this.tenancy});
+  const _TenantAgreementInlinePreview({required this.tenancy, this.downloadedBytes});
 
   final Tenancy tenancy;
+  final Uint8List? downloadedBytes;
 
   @override
   Widget build(BuildContext context) {
-    final bytes = tenancy.agreementBytes;
+    final bytes = downloadedBytes ?? tenancy.agreementBytes;
     final fileName = tenancy.agreementFileName;
     if (fileName == null) {
       return Center(child: Text(tr(context, 'Agreement file not uploaded')));
@@ -28086,6 +28159,8 @@ void showUploadTenancyAgreementDialog(
 }) {
   final store = RentalStoreScope.of(context);
   PickedImageData? selectedFile;
+  var saving = false;
+  String? saveError;
   showDialog<void>(
     context: context,
     barrierDismissible: false,
@@ -28149,11 +28224,14 @@ void showUploadTenancyAgreementDialog(
               ),
               const SizedBox(height: 12),
               OutlinedButton.icon(
-                onPressed: () async {
+                onPressed: saving ? null : () async {
                   try {
                     final picked = await pickDocumentForUpload();
-                    if (picked == null) return;
-                    setDialogState(() => selectedFile = picked);
+                    if (picked == null || !dialogContext.mounted) return;
+                    setDialogState(() {
+                      selectedFile = picked;
+                      saveError = null;
+                    });
                   } catch (error) {
                     if (!dialogContext.mounted) return;
                     showValidationMessage(
@@ -28166,16 +28244,21 @@ void showUploadTenancyAgreementDialog(
                 label: Text(tr(context,
                     selectedFile == null ? 'Choose File' : 'Replace File')),
               ),
+              if (saveError != null) ...[
+                const SizedBox(height: 8),
+                Text(saveError!,
+                    style: TextStyle(color: Theme.of(context).colorScheme.error)),
+              ],
             ],
           ),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
+            onPressed: saving ? null : () => Navigator.pop(dialogContext),
             child: const Text('Cancel'),
           ),
           FilledButton.icon(
-            onPressed: selectedFile == null
+            onPressed: selectedFile == null || saving
                 ? null
                 : () async {
                     final picked = selectedFile!;
@@ -28191,15 +28274,29 @@ void showUploadTenancyAgreementDialog(
                           : 'Replace Agreement',
                     );
                     if (!confirmed || !dialogContext.mounted) return;
-                    store.updateTenancyAgreement(
-                      tenancy,
-                      picked.name,
-                      Uint8List.fromList(picked.bytes),
-                    );
-                    Navigator.pop(dialogContext);
+                    setDialogState(() {
+                      saving = true;
+                      saveError = null;
+                    });
+                    try {
+                      await store.updateTenancyAgreement(
+                        tenancy,
+                        picked.name,
+                        Uint8List.fromList(picked.bytes),
+                      );
+                      if (dialogContext.mounted) Navigator.pop(dialogContext);
+                    } catch (error) {
+                      if (!dialogContext.mounted) return;
+                      setDialogState(() {
+                        saving = false;
+                        saveError = error is StateError
+                            ? error.message
+                            : 'Could not save the agreement. Please try again.';
+                      });
+                    }
                   },
             icon: const Icon(Icons.cloud_upload_rounded),
-            label: const Text('Save Agreement'),
+            label: Text(saving ? 'Saving Agreement…' : 'Save Agreement'),
           ),
         ],
       ),
@@ -28216,6 +28313,8 @@ void showReviewTenancyAgreementDialog(
   final fileName = tenancy.agreementFileName;
   final bytes = tenancy.agreementBytes;
   final hasAgreement = fileName != null;
+  final fileAvailable =
+      tenancy.agreementStoragePath != null || bytes?.isNotEmpty == true;
   final canDownloadPdf = kIsWeb &&
       fileName != null &&
       isPdfFileName(fileName) &&
@@ -28255,14 +28354,19 @@ void showReviewTenancyAgreementDialog(
                         : dateTimeLabel(tenancy.agreementUploadedAt!),
                   ),
                   const SizedBox(height: 12),
-                  FilledButton.tonalIcon(
+                  if (fileAvailable)
+                    FilledButton.tonalIcon(
                     onPressed: () => showTenantAgreementFileDialog(
                       dialogContext,
                       tenancy,
                     ),
                     icon: const Icon(Icons.open_in_new_rounded),
                     label: Text(tr(dialogContext, 'Open Agreement File')),
-                  ),
+                    )
+                  else
+                    const Text(
+                      'Only the filename was saved. Replace the agreement with the original file to open it.',
+                    ),
                   if (canDownloadPdf)
                     TextButton.icon(
                       onPressed: () => downloadBytesFile(
