@@ -1,5 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { serveMonitored } from '../_shared/api_monitor.ts'
+import { passwordPolicyError } from '../_shared/password_policy.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -9,7 +10,11 @@ const corsHeaders = {
 const json = (body: unknown, status = 200) =>
   Response.json(body, {
     status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    headers: {
+      ...corsHeaders,
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+    },
   })
 
 const base64Url = (bytes: Uint8Array) =>
@@ -19,6 +24,61 @@ const base64Url = (bytes: Uint8Array) =>
     .replaceAll('=', '')
 
 const newToken = () => base64Url(crypto.getRandomValues(new Uint8Array(32)))
+
+const nricBucket = 'tenant-nric'
+const nricMaxBytes = 1536 * 1024
+const nricObjectPath = (id: string, documentSet: string, side: 'front' | 'back') =>
+  `${id}/${documentSet}/${side}.jpg`
+
+const hasNricJpegHeader = (bytes: Uint8Array) => {
+  let hasFrame = false
+  for (let offset = 2; offset + 4 < bytes.length;) {
+    if (bytes[offset] !== 0xff) return false
+    const marker = bytes[offset + 1]
+    const length = bytes[offset + 2] * 256 + bytes[offset + 3]
+    const next = offset + 2 + length
+    if (length < 2 || next >= bytes.length - 2) return false
+    // Both the Flutter encoder and the preview use standard JPEG frames.
+    if (marker === 0xc0 || marker === 0xc2) {
+      if (length < 8) return false
+      const height = bytes[offset + 5] * 256 + bytes[offset + 6]
+      const width = bytes[offset + 7] * 256 + bytes[offset + 8]
+      if (!width || !height || width > 1800 || height > 1800) return false
+      hasFrame = true
+    }
+    if (marker === 0xda) return hasFrame
+    offset = next
+  }
+  return false
+}
+
+const decodeNric = (value: unknown, side: string) => {
+  const message = `Attach a valid NRIC (${side}) image before submitting.`
+  if (typeof value !== 'string' || value.length > 4 * Math.ceil(nricMaxBytes / 3)) {
+    throw new Error(message)
+  }
+  let bytes: Uint8Array
+  try {
+    bytes = Uint8Array.from(atob(value), (character) => character.charCodeAt(0))
+  } catch {
+    throw new Error(message)
+  }
+  if (bytes.length < 4 || bytes.length > nricMaxBytes ||
+    bytes[0] !== 0xff || bytes[1] !== 0xd8 ||
+    bytes[bytes.length - 2] !== 0xff || bytes[bytes.length - 1] !== 0xd9 ||
+    !hasNricJpegHeader(bytes)) {
+    throw new Error(message)
+  }
+  return bytes
+}
+
+const encodeImage = (bytes: Uint8Array) => {
+  let binary = ''
+  for (let offset = 0; offset < bytes.length; offset += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192))
+  }
+  return btoa(binary)
+}
 
 const tokenHash = async (token: string) => {
   const digest = await crypto.subtle.digest(
@@ -108,7 +168,8 @@ const validateDraft = (value: unknown) => {
   if (!['Male', 'Female'].includes(String(draft.sex))) {
     throw new Error('Select Male or Female.')
   }
-  return draft
+  return Object.fromEntries([...required, 'addressLine2']
+    .map((field) => [field, String(draft[field] ?? '').trim()]))
 }
 
 serveMonitored('tenant-profile-invitation', async (request) => {
@@ -121,6 +182,39 @@ serveMonitored('tenant-profile-invitation', async (request) => {
     const admin = createClient(supabaseUrl, serviceRoleKey)
     const body = await request.json()
     const action = String(body.action ?? '')
+
+    if (action === 'readNric') {
+      const owner = await requireOwner(request, publishableKey, supabaseUrl)
+      const { data: profile, error: profileError } = await admin
+        .from('profiles').select('role').eq('id', owner.id).maybeSingle()
+      if (profileError) throw profileError
+      if (profile?.role !== 'owner') return json({ error: 'Owner access is required.' }, 403)
+
+      const side = body.side
+      const tenantId = String(body.tenantId ?? '').trim()
+      const tenancyId = String(body.tenancyId ?? '').trim()
+      if ((side !== 'front' && side !== 'back') || !tenantId || !tenancyId) {
+        return json({ error: 'A tenant, tenancy and NRIC side are required.' }, 400)
+      }
+      const { data: workspace, error: workspaceError } = await admin
+        .from('workspace_snapshots').select('payload').eq('owner_id', owner.id).maybeSingle()
+      if (workspaceError) throw workspaceError
+      const tenancies = (workspace?.payload?.tenancies ?? []) as Record<string, unknown>[]
+      if (!tenancies.some((tenancy) => tenancy.id === tenancyId && tenancy.tenantId === tenantId)) {
+        return json({ error: 'This tenancy is not assigned to the signed-in owner.' }, 403)
+      }
+      const { data: record, error: recordError } = await admin
+        .from('tenant_profile_invitations').select('id,nric_document_set')
+        .eq('owner_id', owner.id).eq('tenant_id', tenantId).maybeSingle()
+      if (recordError) throw recordError
+      if (!record?.nric_document_set) return json({ image: null })
+      const { data: image, error: storageError } = await admin.storage
+        .from(nricBucket).download(nricObjectPath(record.id, record.nric_document_set, side))
+      if (storageError || !image) {
+        return json({ error: 'The NRIC image could not be loaded. Please try again.' }, 503)
+      }
+      return json({ image: encodeImage(new Uint8Array(await image.arrayBuffer())) })
+    }
 
     if (action === 'create') {
       const owner = await requireOwner(request, publishableKey, supabaseUrl)
@@ -195,18 +289,15 @@ serveMonitored('tenant-profile-invitation', async (request) => {
         return json({ error: 'Tenant access has already been granted.' }, 409)
       }
       const draft = validateDraft(body.draft)
+      const front = decodeNric(body.nricFront, 'front')
+      const back = decodeNric(body.nricBack, 'back')
       const loginEmail = String(draft.email).trim().toLowerCase()
       const password = String(body.password ?? '')
-      if (
-        password.length < 8 ||
-        password.length > 72 ||
-        !/[A-Za-z]/.test(password) ||
-        !/[0-9]/.test(password)
-      ) {
-        return json({
-          error: 'Use 8 or more characters with at least one letter and one number.',
-        }, 400)
-      }
+      const policyError = passwordPolicyError(password, {
+        email: loginEmail,
+        fullName: String(draft.fullName),
+      })
+      if (policyError) return json({ error: policyError }, 400)
 
       const { data: ownerSnapshot, error: ownerSnapshotError } = await admin
         .from('workspace_snapshots')
@@ -302,44 +393,60 @@ serveMonitored('tenant-profile-invitation', async (request) => {
         }
       }
 
-      // Stage the exact owner/tenant relationship before Auth creates the
-      // account. The database signup trigger uses this row as its invitation
-      // boundary, so possession of an arbitrary email is never sufficient.
-      const { error: stageError } = await admin
-        .from('tenant_workspace_snapshots')
-        .upsert({
-          owner_id: invitation.owner_id,
-          tenant_email: loginEmail,
-          payload: tenantPayload,
-          invited_at: grantedAt,
-          invitation_sent_by: invitation.owner_id,
-          updated_at: grantedAt,
-        }, { onConflict: 'owner_id,tenant_email' })
-      if (stageError) throw stageError
-
+      const documentSet = crypto.randomUUID()
+      const frontPath = nricObjectPath(invitation.id, documentSet, 'front')
+      const backPath = nricObjectPath(invitation.id, documentSet, 'back')
+      const storage = admin.storage.from(nricBucket)
+      const uploadedPaths: string[] = []
       let createdUserId: string | undefined
-      if (existingProfile) {
-        const { error: authUpdateError } = await admin.auth.admin.updateUserById(
-          String(existingProfile.id),
-          {
+      let committed = false
+      try {
+        for (const [path, image] of [[frontPath, front], [backPath, back]] as const) {
+          uploadedPaths.push(path)
+          const { error: uploadError } = await storage.upload(path, image, {
+            contentType: 'image/jpeg',
+            cacheControl: '0',
+            upsert: false,
+          })
+          if (uploadError) {
+            throw new Error('The NRIC images could not be saved. Please try again.')
+          }
+        }
+
+        // The Auth signup trigger checks this exact owner/tenant assignment.
+        const { error: stageError } = await admin
+          .from('tenant_workspace_snapshots')
+          .upsert({
+            owner_id: invitation.owner_id,
+            tenant_email: loginEmail,
+            payload: tenantPayload,
+            invited_at: grantedAt,
+            invitation_sent_by: invitation.owner_id,
+            updated_at: grantedAt,
+          }, { onConflict: 'owner_id,tenant_email' })
+        if (stageError) throw stageError
+
+        if (existingProfile) {
+          const { error: authUpdateError } = await admin.auth.admin.updateUserById(
+            String(existingProfile.id),
+            {
+              password,
+              email_confirm: true,
+              user_metadata: { full_name: String(draft.fullName).trim(), role: 'tenant' },
+            },
+          )
+          if (authUpdateError) throw authUpdateError
+        } else {
+          const { data: created, error: createError } = await admin.auth.admin.createUser({
+            email: loginEmail,
             password,
             email_confirm: true,
             user_metadata: { full_name: String(draft.fullName).trim(), role: 'tenant' },
-          },
-        )
-        if (authUpdateError) throw authUpdateError
-      } else {
-        const { data: created, error: createError } = await admin.auth.admin.createUser({
-          email: loginEmail,
-          password,
-          email_confirm: true,
-          user_metadata: { full_name: String(draft.fullName).trim(), role: 'tenant' },
-        })
-        if (createError) throw createError
-        createdUserId = created.user?.id
-      }
+          })
+          if (createError) throw createError
+          createdUserId = created.user?.id
+        }
 
-      try {
         const { error: ownerUpdateError } = await admin
           .from('workspace_snapshots')
           .update({ payload: updatedOwnerPayload, updated_at: grantedAt })
@@ -359,6 +466,7 @@ serveMonitored('tenant-profile-invitation', async (request) => {
           .update({
             tenant_email: loginEmail,
             draft,
+            nric_document_set: documentSet,
             status: 'granted',
             rejection_reason: null,
             submitted_at: grantedAt,
@@ -366,9 +474,18 @@ serveMonitored('tenant-profile-invitation', async (request) => {
             updated_at: grantedAt,
           })
           .eq('id', invitation.id)
+          .eq('token_hash', invitation.token_hash)
+          .eq('updated_at', invitation.updated_at)
           .select()
           .single()
         if (updateError) throw updateError
+        committed = true
+        if (invitation.nric_document_set) {
+          await storage.remove([
+            nricObjectPath(invitation.id, invitation.nric_document_set, 'front'),
+            nricObjectPath(invitation.id, invitation.nric_document_set, 'back'),
+          ]).catch(() => {})
+        }
         await admin.from('owner_notifications').insert({
           owner_id: invitation.owner_id,
           category: 'tenant_profile',
@@ -379,7 +496,16 @@ serveMonitored('tenant-profile-invitation', async (request) => {
         })
         return json(invitationJson(updated))
       } catch (error) {
-        if (createdUserId) await admin.auth.admin.deleteUser(createdUserId)
+        if (!committed) {
+          // A network error can obscure the outcome of the final update.
+          const { data: current, error: lookupError } = await admin
+            .from('tenant_profile_invitations').select('nric_document_set')
+            .eq('id', invitation.id).maybeSingle()
+          if (!lookupError && current?.nric_document_set !== documentSet) {
+            if (createdUserId) await admin.auth.admin.deleteUser(createdUserId)
+            await storage.remove(uploadedPaths)
+          }
+        }
         throw error
       }
     }

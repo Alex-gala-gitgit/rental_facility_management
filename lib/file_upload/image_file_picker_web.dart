@@ -23,6 +23,9 @@ Future<PickedImageData?> pickImageForUpload() async {
       );
     }
   });
+  final cancellation = input.on['cancel'].listen((_) {
+    if (!selection.isCompleted) selection.complete(null);
+  });
   input.click();
 
   try {
@@ -48,6 +51,7 @@ Future<PickedImageData?> pickImageForUpload() async {
     return PickedImageData(name: file.name, bytes: bytes);
   } finally {
     await subscription.cancel();
+    await cancellation.cancel();
     input.remove();
   }
 }

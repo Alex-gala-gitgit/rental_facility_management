@@ -16,6 +16,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'branding/homeops_brand.dart';
 import 'calendar/tenancy_calendar.dart';
 import 'requests/move_out_thank_you.dart';
+import 'security/password_policy.dart';
 import 'settlement/settlement_page.dart';
 import 'settlement/saved_settlement_invoice.dart';
 import 'settlement/settlement_model.dart';
@@ -8438,6 +8439,7 @@ class TenantProfileInvitationPage extends StatefulWidget {
 
 class _TenantProfileInvitationPageState
     extends State<TenantProfileInvitationPage> {
+  static const _maxNricBytes = 1536 * 1024;
   late final TenantProfileInvitationService service =
       TenantProfileInvitationService(Supabase.instance.client);
   final fullName = TextEditingController();
@@ -8455,6 +8457,9 @@ class _TenantProfileInvitationPageState
   String? city;
   String? postcode;
   String? sex;
+  Uint8List? nricFront;
+  Uint8List? nricBack;
+  bool pickingNric = false;
   TenantProfileInvitation? invitation;
   String? error;
   bool loading = true;
@@ -8468,17 +8473,16 @@ class _TenantProfileInvitationPageState
       chinese ? chineseText : english;
 
   String? get passwordRuleError {
-    final value = password.text;
-    if (value.length < 8 ||
-        value.length > 72 ||
-        !RegExp(r'[A-Za-z]').hasMatch(value) ||
-        !RegExp(r'[0-9]').hasMatch(value)) {
-      return copy(
-        'Use 8 or more characters with at least one letter and one number.',
-        '密码须至少包含 8 个字符，并至少包含一个英文字母和一个数字。',
-      );
-    }
-    return null;
+    final policyError = passwordPolicyError(
+      password.text,
+      email: email.text,
+      fullName: fullName.text,
+    );
+    if (policyError == null) return null;
+    return copy(
+      policyError,
+      '密码须为 12 至 72 个字符，包含大小写字母、数字及符号，且不可包含空格、常见密码或个人资料。',
+    );
   }
 
   @override
@@ -8538,6 +8542,78 @@ class _TenantProfileInvitationPageState
     super.dispose();
   }
 
+  Future<void> _pickNric({required bool front}) async {
+    setState(() => pickingNric = true);
+    try {
+      final picked = await pickImageForUpload();
+      if (!mounted || picked == null) return;
+      if (picked.bytes.length > 12 * 1024 * 1024) {
+        throw const FormatException();
+      }
+      final bytes = Uint8List.fromList(picked.bytes);
+      final decoder = image_tools.findDecoderForData(bytes);
+      if (decoder is! image_tools.JpegDecoder &&
+          decoder is! image_tools.PngDecoder) {
+        throw const FormatException();
+      }
+      final image = decoder!.decode(bytes);
+      if (image == null) throw const FormatException();
+      final oriented = image_tools.bakeOrientation(image);
+      final scaled = oriented.width > 1800 || oriented.height > 1800
+          ? image_tools.copyResize(
+              oriented,
+              width: oriented.width >= oriented.height ? 1800 : null,
+              height: oriented.height > oriented.width ? 1800 : null,
+            )
+          : oriented;
+      // Copy pixels to a fresh image so the uploaded JPEG contains no EXIF.
+      final pixels =
+          image_tools.Image(width: scaled.width, height: scaled.height);
+      image_tools.compositeImage(pixels, scaled);
+      final attachment = image_tools.encodeJpg(pixels, quality: 85);
+      if (attachment.length > _maxNricBytes) throw const FormatException();
+      setState(() {
+        if (front) {
+          nricFront = attachment;
+        } else {
+          nricBack = attachment;
+        }
+        error = null;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => error = copy(
+              'Choose a readable JPG or PNG image under 12 MB.',
+              '请选择小于 12 MB 的清晰 JPG 或 PNG 图片。',
+            ));
+      }
+    } finally {
+      if (mounted) setState(() => pickingNric = false);
+    }
+  }
+
+  Widget _nricUpload({required bool front}) {
+    final attached = (front ? nricFront : nricBack) != null;
+    final title = front
+        ? copy('NRIC (front) *', '身份证正面 *')
+        : copy('NRIC (back) *', '身份证背面 *');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title),
+        const SizedBox(height: 4),
+        OutlinedButton.icon(
+          onPressed:
+              pickingNric || submitting ? null : () => _pickNric(front: front),
+          icon: Icon(attached ? Icons.check_circle_outline : Icons.upload_file),
+          label: Text(attached
+              ? copy('Replace image', '更换图片')
+              : copy('Upload image', '上传图片')),
+        ),
+      ],
+    );
+  }
+
   Future<void> _submit() async {
     final dob = parseDateInput(dateOfBirth.text);
     if (!isValidHumanName(fullName.text) ||
@@ -8555,6 +8631,15 @@ class _TenantProfileInvitationPageState
           '请填写所有必填栏位，并确认资料格式正确。',
         );
       });
+      return;
+    }
+    final front = nricFront;
+    final back = nricBack;
+    if (front == null || back == null) {
+      setState(() => error = copy(
+            'Upload both the front and back of your NRIC before continuing.',
+            '请上传身份证的正面和背面后再继续。',
+          ));
       return;
     }
     if (passwordRuleError != null) {
@@ -8597,6 +8682,8 @@ class _TenantProfileInvitationPageState
       final updated = await service.submit(
         token: widget.token,
         password: password.text,
+        nricFront: front,
+        nricBack: back,
         draft: {
           'fullName': fullName.text.trim(),
           'email': email.text.trim().toLowerCase(),
@@ -8773,31 +8860,42 @@ class _TenantProfileInvitationPageState
                     postcode = value.trim().isEmpty ? null : value.trim(),
               ),
             ),
+            AppDatePickerField(
+              controller: dateOfBirth,
+              label: copy('Date of Birth *', '出生日期 *'),
+              firstDate: DateTime(1900),
+              lastDate: DateTime.now(),
+              showFormatHint: false,
+            ),
             ResponsiveFormPair(
-              first: AppDatePickerField(
-                controller: dateOfBirth,
-                label: copy('Date of Birth *', '出生日期 *'),
-                firstDate: DateTime(1900),
-                lastDate: DateTime.now(),
-                showFormatHint: false,
+              first: _nricUpload(front: true),
+              second: _nricUpload(front: false),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              copy(
+                'Upload a clear JPG or PNG of each side. Your owner can review these images in your tenancy details.',
+                '请上传身份证两面的清晰 JPG 或 PNG 图片。业主可在租约详情中查看。',
               ),
-              second: DropdownButtonFormField<String>(
-                value: sex,
-                decoration: InputDecoration(
-                  label: appFieldLabel(copy('Sex *', '性别 *')),
+              style: const TextStyle(color: oceanMuted),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              value: sex,
+              decoration: InputDecoration(
+                label: appFieldLabel(copy('Sex *', '性别 *')),
+              ),
+              items: [
+                DropdownMenuItem(
+                  value: 'Male',
+                  child: Text(copy('Male', '男性')),
                 ),
-                items: [
-                  DropdownMenuItem(
-                    value: 'Male',
-                    child: Text(copy('Male', '男性')),
-                  ),
-                  DropdownMenuItem(
-                    value: 'Female',
-                    child: Text(copy('Female', '女性')),
-                  ),
-                ],
-                onChanged: (value) => setState(() => sex = value),
-              ),
+                DropdownMenuItem(
+                  value: 'Female',
+                  child: Text(copy('Female', '女性')),
+                ),
+              ],
+              onChanged: (value) => setState(() => sex = value),
             ),
             const SizedBox(height: 8),
             Text(
@@ -8824,8 +8922,8 @@ class _TenantProfileInvitationPageState
                 helperText: passwordTouched
                     ? null
                     : copy(
-                        'Use 8 or more characters with at least one letter and one number.',
-                        '密码须至少包含 8 个字符，并至少包含一个英文字母和一个数字。',
+                        passwordPolicySummary,
+                        '密码须为 12 至 72 个字符，包含大小写字母、数字及符号，且不可包含空格、常见密码或个人资料。',
                       ),
                 errorText: passwordTouched ? passwordRuleError : null,
                 onChanged: (_) => setState(() {
@@ -8876,7 +8974,7 @@ class _TenantProfileInvitationPageState
             ],
             const SizedBox(height: 18),
             FilledButton.icon(
-              onPressed: submitting ? null : _submit,
+              onPressed: submitting || pickingNric ? null : _submit,
               icon: submitting
                   ? const SizedBox.square(
                       dimension: 18,
@@ -28980,6 +29078,70 @@ void showTenantProfileReviewDialog(
   );
 }
 
+Future<void> _showTenantNric(
+  BuildContext context, {
+  required String tenantId,
+  required String tenancyId,
+  required bool front,
+}) async {
+  final title = tr(context, front ? 'NRIC (front)' : 'NRIC (back)');
+  final noImage = tr(context, 'No NRIC image has been submitted.');
+  final loadError =
+      tr(context, 'Could not load the NRIC image. Please try again.');
+  final close = tr(context, 'Close');
+  final image = TenantProfileInvitationService(Supabase.instance.client)
+      .loadNric(tenantId: tenantId, tenancyId: tenancyId, front: front)
+      .then((bytes) => bytes == null ? null : MemoryImage(bytes));
+  try {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: FutureBuilder<MemoryImage?>(
+          future: image,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const SizedBox(
+                height: 96,
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            if (snapshot.hasError) return Text(loadError);
+            final provider = snapshot.data;
+            if (provider == null) return Text(noImage);
+            return SizedBox(
+              width: 620,
+              height: MediaQuery.sizeOf(dialogContext).height * 0.62,
+              child: InteractiveViewer(
+                maxScale: 5,
+                child: Image(
+                  image: provider,
+                  fit: BoxFit.contain,
+                  semanticLabel: title,
+                  errorBuilder: (_, __, ___) => Center(child: Text(loadError)),
+                ),
+              ),
+            );
+          },
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(close),
+          ),
+        ],
+      ),
+    );
+  } finally {
+    try {
+      final provider = await image;
+      await provider?.evict();
+    } catch (_) {
+      // Errors are already shown in the preview.
+    }
+  }
+}
+
 void showTenantProfileDialog(
   BuildContext context, {
   required AppUser tenant,
@@ -29339,6 +29501,27 @@ void showTenantProfileDialog(
                           ? tr(context, 'Not provided')
                           : dateLabel(tenant.dateOfBirth!),
                     ),
+                    if (store.isOwner &&
+                        !store.isReadOnlyObserver &&
+                        store.cloudAuthEnabled)
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          for (final front in [true, false])
+                            OutlinedButton.icon(
+                              onPressed: () => _showTenantNric(
+                                context,
+                                tenantId: tenant.id,
+                                tenancyId: tenancy.id,
+                                front: front,
+                              ),
+                              icon: const Icon(Icons.badge_outlined),
+                              label: Text(tr(context,
+                                  front ? 'NRIC (front)' : 'NRIC (back)')),
+                            ),
+                        ],
+                      ),
                     ProfileInfoRow(
                       label: tr(context, 'Sex'),
                       value: tenant.sex == null
@@ -35932,6 +36115,10 @@ String _translateForLanguage(AppLanguage language, String key) {
     'City': '城市',
     'Postcode': '邮政编码',
     'Date of birth': '出生日期',
+    'NRIC (front)': '身份证正面',
+    'NRIC (back)': '身份证背面',
+    'No NRIC image has been submitted.': '尚未提交身份证图片。',
+    'Could not load the NRIC image. Please try again.': '无法加载身份证图片，请重试。',
     'Profile setup': '资料设置',
     'Not provided': '未提供',
     'Male': '男性',
@@ -36327,6 +36514,11 @@ String _translateForLanguage(AppLanguage language, String key) {
     'City': 'Bandar',
     'Postcode': 'Poskod',
     'Date of birth': 'Tarikh lahir',
+    'NRIC (front)': 'MyKad (hadapan)',
+    'NRIC (back)': 'MyKad (belakang)',
+    'No NRIC image has been submitted.': 'Tiada imej MyKad telah dihantar.',
+    'Could not load the NRIC image. Please try again.':
+        'Imej MyKad tidak dapat dimuatkan. Sila cuba lagi.',
     'Profile setup': 'Persediaan profil',
     'Not provided': 'Tidak diberikan',
     'Male': 'Lelaki',
