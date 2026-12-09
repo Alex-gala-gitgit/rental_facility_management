@@ -1,6 +1,3 @@
-import 'dart:convert';
-import 'dart:typed_data';
-
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 class TenantProfileInvitationException implements Exception {
@@ -115,21 +112,6 @@ class TenantProfileInvitationService {
         'draft': draft,
         'password': password,
       }));
-
-  Future<Uint8List?> loadNric({
-    required String tenantId,
-    required String tenancyId,
-    required bool front,
-  }) async {
-    final result = await _invoke({
-      'action': 'readNric',
-      'tenantId': tenantId,
-      'tenancyId': tenancyId,
-      'side': front ? 'front' : 'back',
-    });
-    final image = result['image'] as String?;
-    return image == null ? null : base64Decode(image);
-  }
 
   Future<List<TenantProfileInvitation>> listOwner() async {
     final result = await _invoke({'action': 'list'});

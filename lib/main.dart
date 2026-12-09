@@ -29117,70 +29117,6 @@ void showTenantProfileReviewDialog(
   );
 }
 
-Future<void> _showTenantNric(
-  BuildContext context, {
-  required String tenantId,
-  required String tenancyId,
-  required bool front,
-}) async {
-  final title = tr(context, front ? 'NRIC (front)' : 'NRIC (back)');
-  final noImage = tr(context, 'No NRIC image has been submitted.');
-  final loadError =
-      tr(context, 'Could not load the NRIC image. Please try again.');
-  final close = tr(context, 'Close');
-  final image = TenantProfileInvitationService(Supabase.instance.client)
-      .loadNric(tenantId: tenantId, tenancyId: tenancyId, front: front)
-      .then((bytes) => bytes == null ? null : MemoryImage(bytes));
-  try {
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(title),
-        content: FutureBuilder<MemoryImage?>(
-          future: image,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const SizedBox(
-                height: 96,
-                child: Center(child: CircularProgressIndicator()),
-              );
-            }
-            if (snapshot.hasError) return Text(loadError);
-            final provider = snapshot.data;
-            if (provider == null) return Text(noImage);
-            return SizedBox(
-              width: 620,
-              height: MediaQuery.sizeOf(dialogContext).height * 0.62,
-              child: InteractiveViewer(
-                maxScale: 5,
-                child: Image(
-                  image: provider,
-                  fit: BoxFit.contain,
-                  semanticLabel: title,
-                  errorBuilder: (_, __, ___) => Center(child: Text(loadError)),
-                ),
-              ),
-            );
-          },
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: Text(close),
-          ),
-        ],
-      ),
-    );
-  } finally {
-    try {
-      final provider = await image;
-      await provider?.evict();
-    } catch (_) {
-      // Errors are already shown in the preview.
-    }
-  }
-}
-
 void showTenantProfileDialog(
   BuildContext context, {
   required AppUser tenant,
@@ -29540,27 +29476,6 @@ void showTenantProfileDialog(
                           ? tr(context, 'Not provided')
                           : dateLabel(tenant.dateOfBirth!),
                     ),
-                    if (store.isOwner &&
-                        !store.isReadOnlyObserver &&
-                        store.cloudAuthEnabled)
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        children: [
-                          for (final front in [true, false])
-                            OutlinedButton.icon(
-                              onPressed: () => _showTenantNric(
-                                context,
-                                tenantId: tenant.id,
-                                tenancyId: tenancy.id,
-                                front: front,
-                              ),
-                              icon: const Icon(Icons.badge_outlined),
-                              label: Text(tr(context,
-                                  front ? 'NRIC (front)' : 'NRIC (back)')),
-                            ),
-                        ],
-                      ),
                     ProfileInfoRow(
                       label: tr(context, 'Sex'),
                       value: tenant.sex == null
@@ -36156,10 +36071,6 @@ String _translateForLanguage(AppLanguage language, String key) {
     'City': '城市',
     'Postcode': '邮政编码',
     'Date of birth': '出生日期',
-    'NRIC (front)': '身份证正面',
-    'NRIC (back)': '身份证背面',
-    'No NRIC image has been submitted.': '尚未提交身份证图片。',
-    'Could not load the NRIC image. Please try again.': '无法加载身份证图片，请重试。',
     'Profile setup': '资料设置',
     'Not provided': '未提供',
     'Male': '男性',
@@ -36555,11 +36466,6 @@ String _translateForLanguage(AppLanguage language, String key) {
     'City': 'Bandar',
     'Postcode': 'Poskod',
     'Date of birth': 'Tarikh lahir',
-    'NRIC (front)': 'MyKad (hadapan)',
-    'NRIC (back)': 'MyKad (belakang)',
-    'No NRIC image has been submitted.': 'Tiada imej MyKad telah dihantar.',
-    'Could not load the NRIC image. Please try again.':
-        'Imej MyKad tidak dapat dimuatkan. Sila cuba lagi.',
     'Profile setup': 'Persediaan profil',
     'Not provided': 'Tidak diberikan',
     'Male': 'Lelaki',
