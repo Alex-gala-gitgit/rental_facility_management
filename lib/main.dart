@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:ui' show FontFeature;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -14999,7 +15000,8 @@ class _VariableCommitmentCard extends StatelessWidget {
     final currentRecords = monthRecords
         .where((expense) => expense.amount > 0)
         .toList(growable: false);
-    final historicalCount = records.length - monthRecords.length;
+    final historicalCount =
+        records.where((expense) => expense.month.isBefore(currentMonth)).length;
     final currentTotal = currentRecords.fold<double>(
       0,
       (sum, expense) => sum + expense.amount,
@@ -34199,68 +34201,211 @@ void showVariableCommitmentHistoryDialog(
 ) {
   final store = RentalStoreScope.of(context);
   final records = store.additionalExpenses
-      .where((expense) => expense.facilityId == facility.id)
+      .where((expense) =>
+          expense.facilityId == facility.id &&
+          expense.month.isBefore(store.currentMonth))
       .toList()
     ..sort((a, b) => b.month.compareTo(a.month));
+  final byMonth = <DateTime, List<AdditionalExpense>>{};
+  for (final expense in records) {
+    final month = DateTime(expense.month.year, expense.month.month);
+    byMonth.putIfAbsent(month, () => []).add(expense);
+  }
+  final months = byMonth.entries.toList(growable: false);
+  String translate(String key) => tr(context, key);
+
   showDialog<void>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
-      title: Text('${facility.name} • One-off Expense History'),
-      content: SizedBox(
-        width: 620,
-        child: records.isEmpty
-            ? const Text('No variable commitments recorded yet.')
-            : ListView.separated(
-                shrinkWrap: true,
-                itemCount: records.length,
-                separatorBuilder: (_, __) => const Divider(height: 1),
-                itemBuilder: (context, index) {
-                  final record = records[index];
-                  final editable =
-                      record.month.year == store.currentMonth.year &&
-                          record.month.month == store.currentMonth.month;
-                  return ListTile(
-                    leading: Icon(
-                      editable
-                          ? Icons.edit_calendar_outlined
-                          : Icons.lock_outline,
-                      color: editable ? oceanBlue : const Color(0xFF667085),
+    builder: (dialogContext) => Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 430),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.apartment_outlined,
+                                size: 16, color: oceanBlue),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(facility.name,
+                                  style: const TextStyle(color: oceanMuted)),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Semantics(
+                          header: true,
+                          child: Text(
+                            translate('One-off Expense History'),
+                            style: Theme.of(dialogContext)
+                                .textTheme
+                                .titleLarge
+                                ?.copyWith(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ],
                     ),
-                    title: Text(
-                        '${record.category} • ${monthLabel(record.month)}'),
-                    subtitle: Text(
-                      record.note.isEmpty
-                          ? editable
-                              ? 'Current month • editable'
-                              : 'Historical record • permanently locked'
-                          : record.note,
-                    ),
-                    trailing: Text(
-                      money(record.amount),
-                      style: const TextStyle(fontWeight: FontWeight.w900),
-                    ),
-                    onTap: !editable
-                        ? null
-                        : () {
-                            Navigator.pop(dialogContext);
-                            showVariableCommitmentEditorDialog(
-                              context,
-                              facility: facility,
-                              existing: record,
-                            );
-                          },
-                  );
-                },
+                  ),
+                  IconButton(
+                    tooltip: translate('Close'),
+                    onPressed: () => Navigator.pop(dialogContext),
+                    icon: const Icon(Icons.close, color: oceanMuted),
+                  ),
+                ],
               ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(dialogContext),
-          child: const Text('Close'),
+              const SizedBox(height: 12),
+              if (months.isEmpty)
+                Text(translate('No past expenses yet.'))
+              else ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        translate('Past months'),
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    const Icon(Icons.lock_outline, size: 14, color: oceanMuted),
+                    const SizedBox(width: 4),
+                    Text(translate('Read-only'),
+                        style: const TextStyle(color: oceanMuted, fontSize: 12)),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 320),
+                    child: Scrollbar(
+                      child: ListView.separated(
+                        key: const Key('one-off-expense-history-list'),
+                        primary: true,
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.only(right: 6),
+                        itemCount: months.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 10),
+                        itemBuilder: (_, index) {
+                          final month = months[index];
+                          final label = store.appLanguage == AppLanguage.english
+                              ? MaterialLocalizations.of(dialogContext)
+                                  .formatMonthYear(month.key)
+                              : localizedMonthYear(context, month.key);
+                          return _ExpenseHistoryMonthCard(
+                            label: label,
+                            expenses: month.value,
+                            translate: translate,
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
-      ],
+      ),
     ),
   );
+}
+
+class _ExpenseHistoryMonthCard extends StatelessWidget {
+  const _ExpenseHistoryMonthCard({
+    required this.label,
+    required this.expenses,
+    required this.translate,
+  });
+
+  final String label;
+  final List<AdditionalExpense> expenses;
+  final String Function(String) translate;
+
+  @override
+  Widget build(BuildContext context) => Card(
+        margin: EdgeInsets.zero,
+        elevation: 0,
+        color: const Color(0xFFFBFDFF),
+        surfaceTintColor: Colors.transparent,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: const BorderSide(color: Color(0xFFDCE6F1)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ColoredBox(
+              color: const Color(0xFFEFF5FC),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Semantics(
+                  header: true,
+                  child: Text(label,
+                      style: const TextStyle(fontWeight: FontWeight.w700)),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Column(
+                children: [
+                  for (var i = 0; i < expenses.length; i++) ...[
+                    if (i > 0)
+                      const Divider(height: 1, color: Color(0xFFDCE6F1)),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            flex: 2,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(translate(expenses[i].category)),
+                                if (expenses[i].note.trim().isNotEmpty)
+                                  Text(
+                                    translate(expenses[i].note),
+                                    style: const TextStyle(
+                                        color: oceanMuted, fontSize: 12),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              money(expenses[i].amount),
+                              textAlign: TextAlign.right,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
 }
 
 void showAddExpenseDialog(BuildContext context, Facility facility) {
@@ -36205,6 +36350,10 @@ String _translateForLanguage(AppLanguage language, String key) {
     'Remove Expense': '删除费用',
     'Current month total': '本月合计',
     'locked historical record(s)': '条已锁定的历史记录',
+    'One-off Expense History': '一次性费用历史',
+    'Past months': '往月记录',
+    'Read-only': '仅供查看',
+    'No past expenses yet.': '暂无往月费用记录。',
     'Other Property Income': '其他房产收入',
     'Add Income': '新增收入',
     'No other property income recorded this month.': '本月尚无其他房产收入。',
@@ -36990,6 +37139,10 @@ String _translateForLanguage(AppLanguage language, String key) {
     'Remove Expense': 'Buang Perbelanjaan',
     'Current month total': 'Jumlah bulan semasa',
     'locked historical record(s)': 'rekod sejarah dikunci',
+    'One-off Expense History': 'Sejarah Perbelanjaan Sekali Bayar',
+    'Past months': 'Bulan terdahulu',
+    'Read-only': 'Lihat sahaja',
+    'No past expenses yet.': 'Tiada perbelanjaan terdahulu.',
     'Other Property Income': 'Pendapatan Hartanah Lain',
     'Add Income': 'Tambah Pendapatan',
     'No other property income recorded this month.':
