@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../subscription/subscription_models.dart';
@@ -114,6 +116,27 @@ class SupabaseWorkspaceService {
   SupabaseWorkspaceService(this.client);
 
   final SupabaseClient client;
+
+  static const _agreementBucket = 'tenancy-agreements';
+
+  Future<void> uploadTenancyAgreement(
+    String path,
+    Uint8List bytes,
+    String contentType,
+  ) async {
+    await client.storage.from(_agreementBucket).uploadBinary(
+          path,
+          bytes,
+          fileOptions: FileOptions(contentType: contentType),
+        );
+  }
+
+  Future<Uint8List> downloadTenancyAgreement(String path) =>
+      client.storage.from(_agreementBucket).download(path);
+
+  Future<Uri> tenancyAgreementUrl(String path) async => Uri.parse(
+        await client.storage.from(_agreementBucket).createSignedUrl(path, 120),
+      );
 
   Future<OwnerAccessConfig?> readOwnerAccessConfig(String ownerId) async {
     final row = await client
