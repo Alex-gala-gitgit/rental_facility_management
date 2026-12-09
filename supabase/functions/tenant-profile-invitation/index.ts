@@ -26,51 +26,8 @@ const base64Url = (bytes: Uint8Array) =>
 const newToken = () => base64Url(crypto.getRandomValues(new Uint8Array(32)))
 
 const nricBucket = 'tenant-nric'
-const nricMaxBytes = 1536 * 1024
 const nricObjectPath = (id: string, documentSet: string, side: 'front' | 'back') =>
   `${id}/${documentSet}/${side}.jpg`
-
-const hasNricJpegHeader = (bytes: Uint8Array) => {
-  let hasFrame = false
-  for (let offset = 2; offset + 4 < bytes.length;) {
-    if (bytes[offset] !== 0xff) return false
-    const marker = bytes[offset + 1]
-    const length = bytes[offset + 2] * 256 + bytes[offset + 3]
-    const next = offset + 2 + length
-    if (length < 2 || next >= bytes.length - 2) return false
-    // Both the Flutter encoder and the preview use standard JPEG frames.
-    if (marker === 0xc0 || marker === 0xc2) {
-      if (length < 8) return false
-      const height = bytes[offset + 5] * 256 + bytes[offset + 6]
-      const width = bytes[offset + 7] * 256 + bytes[offset + 8]
-      if (!width || !height || width > 1800 || height > 1800) return false
-      hasFrame = true
-    }
-    if (marker === 0xda) return hasFrame
-    offset = next
-  }
-  return false
-}
-
-const decodeNric = (value: unknown, side: string) => {
-  const message = `Attach a valid NRIC (${side}) image before submitting.`
-  if (typeof value !== 'string' || value.length > 4 * Math.ceil(nricMaxBytes / 3)) {
-    throw new Error(message)
-  }
-  let bytes: Uint8Array
-  try {
-    bytes = Uint8Array.from(atob(value), (character) => character.charCodeAt(0))
-  } catch {
-    throw new Error(message)
-  }
-  if (bytes.length < 4 || bytes.length > nricMaxBytes ||
-    bytes[0] !== 0xff || bytes[1] !== 0xd8 ||
-    bytes[bytes.length - 2] !== 0xff || bytes[bytes.length - 1] !== 0xd9 ||
-    !hasNricJpegHeader(bytes)) {
-    throw new Error(message)
-  }
-  return bytes
-}
 
 const encodeImage = (bytes: Uint8Array) => {
   let binary = ''
@@ -289,8 +246,6 @@ serveMonitored('tenant-profile-invitation', async (request) => {
         return json({ error: 'Tenant access has already been granted.' }, 409)
       }
       const draft = validateDraft(body.draft)
-      const front = decodeNric(body.nricFront, 'front')
-      const back = decodeNric(body.nricBack, 'back')
       const loginEmail = String(draft.email).trim().toLowerCase()
       const password = String(body.password ?? '')
       const policyError = passwordPolicyError(password, {
@@ -393,26 +348,9 @@ serveMonitored('tenant-profile-invitation', async (request) => {
         }
       }
 
-      const documentSet = crypto.randomUUID()
-      const frontPath = nricObjectPath(invitation.id, documentSet, 'front')
-      const backPath = nricObjectPath(invitation.id, documentSet, 'back')
-      const storage = admin.storage.from(nricBucket)
-      const uploadedPaths: string[] = []
       let createdUserId: string | undefined
       let committed = false
       try {
-        for (const [path, image] of [[frontPath, front], [backPath, back]] as const) {
-          uploadedPaths.push(path)
-          const { error: uploadError } = await storage.upload(path, image, {
-            contentType: 'image/jpeg',
-            cacheControl: '0',
-            upsert: false,
-          })
-          if (uploadError) {
-            throw new Error('The NRIC images could not be saved. Please try again.')
-          }
-        }
-
         // The Auth signup trigger checks this exact owner/tenant assignment.
         const { error: stageError } = await admin
           .from('tenant_workspace_snapshots')
@@ -466,7 +404,6 @@ serveMonitored('tenant-profile-invitation', async (request) => {
           .update({
             tenant_email: loginEmail,
             draft,
-            nric_document_set: documentSet,
             status: 'granted',
             rejection_reason: null,
             submitted_at: grantedAt,
@@ -480,12 +417,6 @@ serveMonitored('tenant-profile-invitation', async (request) => {
           .single()
         if (updateError) throw updateError
         committed = true
-        if (invitation.nric_document_set) {
-          await storage.remove([
-            nricObjectPath(invitation.id, invitation.nric_document_set, 'front'),
-            nricObjectPath(invitation.id, invitation.nric_document_set, 'back'),
-          ]).catch(() => {})
-        }
         await admin.from('owner_notifications').insert({
           owner_id: invitation.owner_id,
           category: 'tenant_profile',
@@ -496,14 +427,13 @@ serveMonitored('tenant-profile-invitation', async (request) => {
         })
         return json(invitationJson(updated))
       } catch (error) {
-        if (!committed) {
+        if (!committed && createdUserId) {
           // A network error can obscure the outcome of the final update.
           const { data: current, error: lookupError } = await admin
-            .from('tenant_profile_invitations').select('nric_document_set')
+            .from('tenant_profile_invitations').select('status')
             .eq('id', invitation.id).maybeSingle()
-          if (!lookupError && current?.nric_document_set !== documentSet) {
-            if (createdUserId) await admin.auth.admin.deleteUser(createdUserId)
-            await storage.remove(uploadedPaths)
+          if (!lookupError && !['granted', 'approved'].includes(current?.status)) {
+            await admin.auth.admin.deleteUser(createdUserId)
           }
         }
         throw error

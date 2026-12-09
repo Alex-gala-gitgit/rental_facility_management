@@ -1,5 +1,5 @@
 // Run with: deno test --node-modules-dir=none --no-lock --allow-env supabase/tests/tenant_nric_edge_test.ts
-Deno.test('NRIC submission requires both images and review is owner-scoped', async () => {
+Deno.test('Registration collects no NRIC and historical review is owner-scoped', async () => {
   const originalServe = Deno.serve
   const originalFetch = globalThis.fetch
   const environment = {
@@ -13,7 +13,6 @@ Deno.test('NRIC submission requires both images and review is owner-scoped', asy
   type Handler = (request: Request) => Response | Promise<Response>
   let handler: Handler | undefined
   let storageReads = 0
-  const uploaded: string[] = []
   let savedDraft: Record<string, unknown> | undefined
   let caller = 'owner'
   const invitation = {
@@ -26,11 +25,7 @@ Deno.test('NRIC submission requires both images and review is owner-scoped', asy
     status: 'pending',
     nric_document_set: 'registered-set',
   }
-  // Small standalone JPEG header and scan markers for request validation.
-  const jpeg = Uint8Array.of(
-    255, 216, 255, 192, 0, 11, 8, 0, 1, 0, 1, 1, 1, 17, 0,
-    255, 218, 0, 8, 1, 1, 0, 0, 63, 0, 1, 255, 217,
-  )
+  const jpeg = Uint8Array.of(255, 216, 255, 217)
   const encoded = btoa(String.fromCharCode(...jpeg))
   const draft = {
     fullName: 'Test Tenant', email: 'test@example.com', phoneNumber: '0123456789',
@@ -72,22 +67,13 @@ Deno.test('NRIC submission requires both images and review is owner-scoped', asy
         if (request.method === 'PATCH') {
           const update = await request.json()
           savedDraft = update.draft
-          if (!uploaded.every((object) => object.includes(`/${update.nric_document_set}/`))) {
-            throw new Error('Images and invitation refer to different document sets')
-          }
+          if ('nric_document_set' in update) throw new Error('Registration modified historical NRIC data')
           return Response.json({ ...invitation, ...update })
         }
         return Promise.resolve(Response.json(invitation))
       }
       if (path === '/rest/v1/api_request_logs' || path === '/rest/v1/owner_notifications') {
         return new Response(null, { status: 201 })
-      }
-      if (path.startsWith('/storage/v1/object/tenant-nric') && request.method === 'POST') {
-        uploaded.push(path)
-        return Response.json({ Key: path })
-      }
-      if (path === '/storage/v1/object/tenant-nric' && request.method === 'DELETE') {
-        return Response.json([])
       }
       if (path === '/storage/v1/object/tenant-nric/invitation/registered-set/front.jpg' ||
           path === '/storage/v1/object/authenticated/tenant-nric/invitation/registered-set/front.jpg') {
@@ -105,14 +91,6 @@ Deno.test('NRIC submission requires both images and review is owner-scoped', asy
     }))
 
     const submit = { action: 'submit', token: 'test-invitation-token-long-enough', draft }
-    for (const [side, images] of [['front', { nricBack: encoded }], ['back', { nricFront: encoded }]] as const) {
-      const response = await invoke({ ...submit, ...images })
-      const result = await response.json()
-      if (response.status !== 400 || !result.error.includes(`(${side})`)) {
-        throw new Error(`Expected a missing ${side} image to block submission: ${JSON.stringify(result)}`)
-      }
-    }
-
     const read = { action: 'readNric', tenantId: 'tenant', tenancyId: 'tenancy', side: 'front' }
     for (const [user, tenancyId] of [['other-owner', 'tenancy'], ['tenant', 'tenancy'], ['owner', 'other-tenancy']]) {
       caller = user
@@ -127,19 +105,17 @@ Deno.test('NRIC submission requires both images and review is owner-scoped', asy
       throw new Error('The assigned owner did not receive an uncached image')
     }
 
-    const completion = await invoke({
-      ...submit,
-      password: 'Orbit-Fresh9!Cloud',
-      draft: { ...draft, nricFront: encoded },
-      nricFront: encoded,
-      nricBack: encoded,
-    })
-    const completed = await completion.json()
-    if (completion.status !== 200 || completed.status !== 'granted' ||
-        uploaded.length !== 2 || !uploaded[0].endsWith('/front.jpg') ||
-        !uploaded[1].endsWith('/back.jpg') || !savedDraft ||
-        'nricFront' in savedDraft || 'nric_document_set' in completed) {
-      throw new Error(`Expected both private uploads and a granted invitation: ${JSON.stringify(completed)}`)
+    const password = 'Orbit-Fresh9!Cloud'
+    for (const input of [
+      { ...submit, password },
+      { ...submit, password, draft: { ...draft, nricFront: encoded }, nricFront: encoded, nricBack: encoded },
+    ]) {
+      const completion = await invoke(input)
+      const completed = await completion.json()
+      if (completion.status !== 200 || completed.status !== 'granted' ||
+          !savedDraft || 'nricFront' in savedDraft || 'nric_document_set' in completed) {
+        throw new Error(`Registration should complete without saving NRIC: ${JSON.stringify(completed)}`)
+      }
     }
   } finally {
     Deno.serve = originalServe

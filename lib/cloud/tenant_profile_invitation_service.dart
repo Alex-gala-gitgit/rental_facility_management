@@ -108,16 +108,12 @@ class TenantProfileInvitationService {
     required String token,
     required Map<String, dynamic> draft,
     required String password,
-    required Uint8List nricFront,
-    required Uint8List nricBack,
   }) async =>
       TenantProfileInvitation.fromMap(await _invoke({
         'action': 'submit',
         'token': token,
         'draft': draft,
         'password': password,
-        'nricFront': base64Encode(nricFront),
-        'nricBack': base64Encode(nricBack),
       }));
 
   Future<Uint8List?> loadNric({
