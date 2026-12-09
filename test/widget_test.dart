@@ -4277,6 +4277,88 @@ void main() {
     await tester.binding.setSurfaceSize(null);
   });
 
+  testWidgets('one-off expense history groups past months in scrollable cards',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final store = RentalStore(now: DateTime(2026, 12, 10));
+    addTearDown(store.dispose);
+    store.loginAs(UserRole.owner);
+    store.appLanguage = AppLanguage.english;
+    final facility = store.ownerFacilities.first;
+    void addExpense(DateTime date, String category,
+        {String? facilityId, String note = ''}) {
+      store.additionalExpenses.add(AdditionalExpense(
+        id: category,
+        facilityId: facilityId ?? facility.id,
+        month: date,
+        category: category,
+        amount: 68.94,
+        note: note,
+      ));
+    }
+
+    addExpense(DateTime(2026, 12), 'Editable December expense');
+    addExpense(DateTime(2027, 1), 'Future expense');
+    addExpense(DateTime(2026, 11, 17), 'November water');
+    addExpense(DateTime(2026, 11, 2), 'November electricity');
+    addExpense(DateTime(2026, 11), 'Expense of another property',
+        facilityId: 'other-property');
+    for (var month = 1; month <= 10; month++) {
+      addExpense(DateTime(2026, month), 'Archived expense $month',
+          note: month == 1 ? 'One-off commitment' : '');
+    }
+
+    await tester.pumpWidget(RentalStoreScope(
+      store: store,
+      child: MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () =>
+                  showVariableCommitmentHistoryDialog(context, facility),
+              child: const Text('Open history'),
+            ),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('Open history'));
+    await tester.pumpAndSettle();
+
+    final title = find.text('One-off Expense History');
+    final top = tester.getTopLeft(title);
+    final november = find.ancestor(
+      of: find.text('November 2026'),
+      matching: find.byType(Card),
+    );
+    expect(november, findsOneWidget);
+    expect(find.descendant(of: november, matching: find.text('November water')),
+        findsOneWidget);
+    expect(
+        find.descendant(
+            of: november, matching: find.text('November electricity')),
+        findsOneWidget);
+    expect(find.text('Editable December expense'), findsNothing);
+    expect(find.text('Future expense'), findsNothing);
+    expect(find.text('Expense of another property'), findsNothing);
+    expect(find.text('Read-only'), findsOneWidget);
+
+    final scrollable = find.descendant(
+      of: find.byKey(const Key('one-off-expense-history-list')),
+      matching: find.byType(Scrollable),
+    );
+    await tester.scrollUntilVisible(find.text('January 2026'), 220,
+        scrollable: scrollable);
+    await tester.pumpAndSettle();
+    expect(find.text('One-off commitment'), findsOneWidget);
+    expect(tester.getTopLeft(title), top);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(title, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('property-context dialogs omit redundant property selectors',
       (tester) async {
     final store = RentalStore(now: DateTime(2026, 9, 6));
