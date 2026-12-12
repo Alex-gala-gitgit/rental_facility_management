@@ -365,7 +365,7 @@ serveMonitored('invoice-portal', async (request) => {
       return json(request, { reviewed: true, decision, reviewedAt })
     }
 
-    if (action === 'get-authenticated-tenant') {
+    if (action === 'get-authenticated-tenant' || action === 'get-tenant-slip') {
       const invoiceId = text(body.invoiceId, 'Invoice id', 120)
       const invoice = await invoiceForAuthenticatedTenant(
         admin,
@@ -374,6 +374,18 @@ serveMonitored('invoice-portal', async (request) => {
         publishableKey,
         invoiceId,
       )
+      if (action === 'get-tenant-slip') {
+        const path = invoice.slip_path
+        const folder = `${invoice.owner_id}/slips/${invoice.id}/`
+        if (!invoice.slip_name || typeof path !== 'string' ||
+            !path.startsWith(folder) || path.slice(folder.length).includes('/') ||
+            path.split('/').some(part => part === '..' || part === '.')) {
+          throw new Error('Payment proof is unavailable.')
+        }
+        const { data, error } = await admin.storage.from(bucket).createSignedUrl(path, 120)
+        if (error) throw error
+        return json(request, { name: invoice.slip_name, url: data.signedUrl })
+      }
       return json(request, { invoice: await safeInvoicePayload(admin, invoice) })
     }
 

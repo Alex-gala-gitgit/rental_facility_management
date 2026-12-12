@@ -1569,6 +1569,7 @@ class RentalStore extends ChangeNotifier {
     Map<String, dynamic>? legacyProductionSnapshot,
     Future<Map<String, dynamic>> Function(String invoiceId)?
         tenantInvoiceLoader,
+    Future<({String name, Uint8List bytes})> Function(String)? tenantSlipLoader,
   })  : _now = now ?? DateTime.now(),
         _persistence = persistence,
         _loginPreferences = loginPreferences,
@@ -1578,6 +1579,7 @@ class RentalStore extends ChangeNotifier {
         _cloudAuthoritative = cloudAuthoritative,
         _legacyProductionSnapshot = legacyProductionSnapshot,
         _tenantInvoiceLoader = tenantInvoiceLoader,
+        _tenantSlipLoader = tenantSlipLoader,
         _reportingStartMonth = reportingStartMonth == null
             ? null
             : DateTime(reportingStartMonth.year, reportingStartMonth.month) {
@@ -1598,6 +1600,8 @@ class RentalStore extends ChangeNotifier {
   final Map<String, dynamic>? _legacyProductionSnapshot;
   final Future<Map<String, dynamic>> Function(String invoiceId)?
       _tenantInvoiceLoader;
+  final Future<({String name, Uint8List bytes})> Function(String)?
+      _tenantSlipLoader;
   final DateTime? _reportingStartMonth;
   Timer? _saveTimer;
   Timer? _cloudSaveTimer;
@@ -5413,9 +5417,20 @@ class RentalStore extends ChangeNotifier {
   }
 
   Future<bool> refreshPaymentAttachment(MonthlyBill bill) async {
-    if (!cloudAuthEnabled) return bill.slipBytes != null;
+    if (!cloudAuthEnabled && _tenantSlipLoader == null) {
+      return bill.slipBytes?.isNotEmpty == true;
+    }
     try {
       final invoiceId = 'INV-${bill.id.toUpperCase()}';
+      if (currentUser?.role == UserRole.tenant || cloudProfile?.role == 'tenant') {
+        final load = _tenantSlipLoader ??
+            InvoicePortalService(Supabase.instance.client).loadTenantSlip;
+        final slip = await load(invoiceId);
+        bill
+          ..slipFileName = slip.name
+          ..slipBytes = slip.bytes;
+        return slip.bytes.isNotEmpty;
+      }
       final row = await Supabase.instance.client
           .from('rentflow_test_invoices')
           .select(
@@ -26299,7 +26314,8 @@ void showPaymentSlipAttachmentDialog(BuildContext context, MonthlyBill bill,
             );
           }
           return AlertDialog(
-      title: Text(tr(context, 'Payment slip attachment')),
+            scrollable: true,
+            title: Text(tr(context, 'Payment slip attachment')),
       content: SizedBox(
         width: 540,
         child: Column(
