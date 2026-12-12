@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 class PublishedInvoiceAccess {
@@ -67,6 +68,23 @@ class InvoicePortalService {
       'invoiceId': invoiceId,
     });
     return Map<String, dynamic>.from(data['invoice'] as Map);
+  }
+
+  Future<({String name, Uint8List bytes})> loadTenantSlip(String invoiceId) async {
+    final data = await _invoke({
+      'action': 'get-tenant-slip',
+      'invoiceId': invoiceId,
+    });
+    final url = _uri(data['url']);
+    final name = data['name'] as String?;
+    if (url == null || url.scheme != 'https' || name == null || name.isEmpty) {
+      throw StateError('Payment proof is unavailable.');
+    }
+    final response = await http.get(url);
+    if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
+      throw StateError('Payment proof could not be downloaded.');
+    }
+    return (name: name, bytes: response.bodyBytes);
   }
 
   Future<void> submitPayment({
