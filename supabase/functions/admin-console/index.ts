@@ -1,5 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.57.4'
 import { serveMonitored } from '../_shared/api_monitor.ts'
+import { canExportAttachments, ownerAttachments } from './attachments.mjs'
 
 const allowedOrigins = new Set([
   'https://admin.homeops360.app',
@@ -773,6 +774,40 @@ serveMonitored('admin-console', async (request) => {
     const action = String(body.action ?? 'bootstrap')
     const founderAccess = isFounderAdmin(authUser.email, adminUser.admin_role)
 
+    async function attachmentAccess() {
+      if (!founderAccess) return false
+      const { data, error } = await adminClient.from('account_memberships')
+        .select('membership_tier,subscription_status').eq('user_id', authUser.id).maybeSingle()
+      return !error && canExportAttachments(founderAccess, data)
+    }
+
+    if (action === 'attachment_owners' || action === 'owner_attachments') {
+      if (!await attachmentAccess()) {
+        return json(request, { error: 'An active Diamond founder account is required.' }, 403)
+      }
+      if (action === 'attachment_owners') {
+        const owners = []
+        for (;;) {
+          const { data, error } = await adminClient.from('profiles').select('id,email')
+            .eq('role', 'owner').order('id').range(owners.length, owners.length + 499)
+          if (error) throw error
+          owners.push(...data)
+          if (data.length < 500) break
+        }
+        return json(request, { owners })
+      }
+      const ownerId = stringField(body.ownerId, 'Owner id', 100)
+      const { data: owner, error } = await adminClient.from('profiles').select('id')
+        .eq('id', ownerId).eq('role', 'owner').maybeSingle()
+      if (error || !owner) return json(request, { error: 'Owner unavailable.' }, 404)
+      await audit(adminClient, authUser.id, 'owner.attachments.requested', 'owner', ownerId)
+      const page = await ownerAttachments(adminClient, owner.id,
+        typeof body.after === 'string' ? body.after : null)
+      return Response.json(page, {
+        headers: { ...corsHeaders(request), 'Cache-Control': 'no-store' },
+      })
+    }
+
     if (!founderAccess && [
       'update_account',
       'delete_account',
@@ -799,7 +834,9 @@ serveMonitored('admin-console', async (request) => {
         String(body.month ?? ''),
         founderAccess,
       )
-      return json(request, { admin: adminUser, ...data })
+      return json(request, { admin: adminUser, ...data,
+        permissions: { ...data.permissions, canExportAttachments: await attachmentAccess() },
+      })
     }
 
     if (action === 'grant_admin') {

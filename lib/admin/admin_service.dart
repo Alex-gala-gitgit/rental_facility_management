@@ -54,6 +54,24 @@ class AdminPortalService {
     });
   }
 
+  Future<List<Map<String, dynamic>>> attachmentOwners() async =>
+      adminMapList((await _invoke({'action': 'attachment_owners'}))['owners']);
+
+  Stream<Map<String, dynamic>> ownerAttachments(String ownerId) async* {
+    String? after;
+    do {
+      final page = await _invoke({
+        'action': 'owner_attachments',
+        'ownerId': ownerId,
+        if (after != null) 'after': after,
+      });
+      for (final file in adminMapList(page['files'])) {
+        yield file;
+      }
+      after = page['next'] as String?;
+    } while (after != null);
+  }
+
   Future<Map<String, dynamic>> updateOwnerConfig({
     required String ownerId,
     required int propertyLimit,

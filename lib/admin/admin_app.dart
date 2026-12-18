@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'admin_service.dart';
+import 'attachment_export.dart';
 import '../branding/homeops_loading.dart';
 import '../subscription/diamond_crown.dart';
 import '../subscription/premium_key.dart';
@@ -593,6 +594,7 @@ class _AdminPortalShellState extends State<AdminPortalShell> {
     if (section == AdminSection.owners && selectedOwner != null) {
       return AdminOwnerDetailPage(
         key: ValueKey(selectedOwner!['id']),
+        canExportAttachments: permissions['canExportAttachments'] == true,
         service: widget.service,
         owner: selectedOwner!,
         onBack: () => setState(() => selectedOwner = null),
@@ -614,6 +616,9 @@ class _AdminPortalShellState extends State<AdminPortalShell> {
       AdminSection.usage =>
         AdminSupabaseUsagePage(usage: adminMap(data['supabaseUsage'])),
       AdminSection.owners => AdminOwnersPage(
+          exportService: permissions['canExportAttachments'] == true
+              ? widget.service
+              : null,
           owners: adminMapList(data['owners']),
           onOpenOwner: openOwner,
         ),
@@ -1248,7 +1253,11 @@ String _formatBytes(num bytes) {
 
 class AdminOwnersPage extends StatefulWidget {
   const AdminOwnersPage(
-      {required this.owners, required this.onOpenOwner, super.key});
+      {required this.owners,
+      required this.onOpenOwner,
+      this.exportService,
+      super.key});
+  final AdminPortalService? exportService;
   final List<Map<String, dynamic>> owners;
   final ValueChanged<Map<String, dynamic>> onOpenOwner;
   @override
@@ -1269,6 +1278,8 @@ class _AdminOwnersPageState extends State<AdminOwnersPage> {
           title: 'Owner workspace',
           subtitle:
               '${widget.owners.length} owner accounts. Select one to manage limits, feature access and account security.'),
+      if (widget.exportService != null)
+        AttachmentExport(service: widget.exportService!),
       ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 480),
           child: TextField(
@@ -1394,11 +1405,13 @@ class _OwnerCard extends StatelessWidget {
 class AdminOwnerDetailPage extends StatefulWidget {
   const AdminOwnerDetailPage(
       {required this.service,
+      this.canExportAttachments = false,
       required this.owner,
       required this.onBack,
       required this.onRecordsChanged,
       required this.onSaved,
       super.key});
+  final bool canExportAttachments;
   final AdminPortalService service;
   final Map<String, dynamic> owner;
   final VoidCallback onBack;
@@ -1516,6 +1529,8 @@ class _AdminOwnerDetailPageState extends State<AdminOwnerDetailPage> {
                     : const Icon(Icons.save_outlined),
                 label: const Text('Save settings'))
           ]),
+      if (widget.canExportAttachments)
+        AttachmentExport(service: widget.service, owner: widget.owner),
       if (message != null)
         Padding(
             padding: const EdgeInsets.only(bottom: 12),
