@@ -5040,6 +5040,13 @@ class RentalStore extends ChangeNotifier {
     await flushPersistence();
   }
 
+  void updateTenantPhone(AppUser tenant, String phoneNumber) {
+    if (isReadOnlyObserver) return;
+    tenant.phoneNumber = phoneNumber.trim();
+    _notify('${tenant.name} profile was updated.');
+    notifyListeners();
+  }
+
   void updateTenantProfile(
     AppUser tenant, {
     required String name,
@@ -28412,6 +28419,33 @@ void showEditTenantProfileDialog(
   String? selectedSex =
       const {'Male', 'Female'}.contains(tenant.sex) ? tenant.sex : null;
 
+  // Compare the displayed values since the form normalizes legacy addresses
+  // and dates. A phone correction must leave those stored values untouched.
+  Record otherFields() => (
+        name.text,
+        email.text,
+        originAddressLine1.text,
+        originAddressLine2.text,
+        selectedOriginState,
+        selectedOriginCity,
+        selectedOriginPostcode,
+        dateOfBirth.text,
+        selectedSex,
+        status,
+        changeType,
+        unitName.text,
+        monthlyRent.text,
+        leaseStart.text,
+        leaseEnd.text,
+        electricityPackage,
+        electricityBillingMode,
+        waterIncluded,
+        internetIncluded,
+        carParkIncluded,
+        carParkDetails.text,
+      );
+  final initialFields = otherFields();
+
   showDialog<void>(
     context: context,
     barrierDismissible: false,
@@ -28762,6 +28796,29 @@ void showEditTenantProfileDialog(
           ),
           FilledButton.icon(
             onPressed: () async {
+              if (phoneNumber.text.trim().isNotEmpty &&
+                  !isValidPhoneInput(phoneNumber.text)) {
+                showValidationMessage(
+                  dialogContext,
+                  'Enter a valid WhatsApp / phone number.',
+                );
+                return;
+              }
+              final nextPhone = phoneNumber.text.trim();
+              if (nextPhone != tenant.phoneNumber.trim() &&
+                  otherFields() == initialFields) {
+                final confirmed = await showActionConfirmation(
+                  dialogContext,
+                  title: tr(context, 'WhatsApp / Phone Number'),
+                  message: '${tenant.name}\n'
+                      '${tenant.phoneNumber} → ${nextPhone.isEmpty ? '—' : nextPhone}',
+                  confirmLabel: tr(context, 'Save Changes'),
+                );
+                if (!confirmed || !dialogContext.mounted) return;
+                store.updateTenantPhone(tenant, nextPhone);
+                Navigator.pop(dialogContext);
+                return;
+              }
               if (!isValidHumanName(name.text)) {
                 showValidationMessage(
                   dialogContext,
@@ -28771,14 +28828,6 @@ void showEditTenantProfileDialog(
               }
               if (!isValidEmailInput(email.text)) {
                 showValidationMessage(dialogContext, 'Enter a valid email.');
-                return;
-              }
-              if (phoneNumber.text.trim().isNotEmpty &&
-                  !isValidPhoneInput(phoneNumber.text)) {
-                showValidationMessage(
-                  dialogContext,
-                  'Enter a valid WhatsApp / phone number.',
-                );
                 return;
               }
               if (originAddressLine1.text.trim().isEmpty ||
