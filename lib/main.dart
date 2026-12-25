@@ -12346,7 +12346,7 @@ class OceanBreezeOwnerHero extends StatelessWidget {
               Expanded(
                 child: _OceanFinancialTotal(
                   label: tr(context, 'Total Rental Collection'),
-                  value: money(totalInflow),
+                  value: totalInflow,
                   valueKey: const Key('dashboard_collection_total'),
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
@@ -12367,7 +12367,7 @@ class OceanBreezeOwnerHero extends StatelessWidget {
               Expanded(
                 child: _OceanFinancialTotal(
                   label: tr(context, 'Total Expenses'),
-                  value: money(totalOutflow),
+                  value: totalOutflow,
                   valueKey: const Key('dashboard_expense_total'),
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
@@ -12594,7 +12594,7 @@ class _OceanFinancialTotal extends StatelessWidget {
   });
 
   final String label;
-  final String value;
+  final double value;
   final Key valueKey;
   final VoidCallback onTap;
 
@@ -12613,18 +12613,15 @@ class _OceanFinancialTotal extends StatelessWidget {
                   style:
                       const TextStyle(color: Color(0xCCFFFFFF), fontSize: 11)),
               const SizedBox(height: 3),
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  value,
-                  key: valueKey,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 28,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -.7,
-                  ),
+              RollingAmount(
+                key: valueKey,
+                amount: value,
+                format: money,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 28,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -.7,
                 ),
               ),
             ],

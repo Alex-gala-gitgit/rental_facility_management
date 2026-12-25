@@ -3927,7 +3927,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     Text collectionText() => tester.widget<Text>(
-          find.byKey(const Key('dashboard_collection_total')),
+          find.descendant(
+            of: find.byKey(const Key('dashboard_collection_total')),
+            matching: find.byType(Text),
+          ),
         );
     Text netCashFlowText() => tester.widget<Text>(
           find.byKey(const Key('net_cash_flow_value')),
@@ -3966,7 +3969,8 @@ void main() {
     expect(find.textContaining('Portfolio overview · 2026'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('dashboard_period_toggle')));
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1600));
     expect(collectionText().data, money(monthCollection));
     expect(netCashFlowText().data, money(monthCollection - monthExpenses));
     expect(
@@ -3982,13 +3986,34 @@ void main() {
       find.byKey(const Key('financial_chart_touch_area')),
     );
     await tester.tapAt(Offset(chartRect.left + 5, chartRect.center.dy));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
+    final januaryExpenses =
+        januaryReports.fold<double>(0, (sum, report) => sum + report.outflow);
+    for (final total in [
+      'dashboard_collection_total',
+      'dashboard_expense_total'
+    ]) {
+      expect(
+          find.descendant(
+              of: find.byKey(Key(total)),
+              matching: find.byType(FractionalTranslation)),
+          findsWidgets);
+    }
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1600));
+    expect(
+        find.descendant(
+            of: find.byKey(const Key('dashboard_expense_total')),
+            matching: find.text(money(januaryExpenses))),
+        findsOneWidget);
     expect(collectionText().data, money(januaryCollection));
     expect(
         find.textContaining('Portfolio overview · Jan 2026'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('dashboard_period_toggle')));
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1600));
     expect(collectionText().data, money(yearCollection));
     expect(tester.takeException(), isNull);
     await tester.binding.setSurfaceSize(null);
