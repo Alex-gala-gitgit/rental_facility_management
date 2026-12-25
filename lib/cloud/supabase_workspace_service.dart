@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../subscription/subscription_models.dart';
@@ -119,16 +120,46 @@ class SupabaseWorkspaceService {
 
   static const _agreementBucket = 'tenancy-agreements';
 
+  Future<void> uploadMeterEvidence(
+    String path,
+    Uint8List bytes,
+    String contentType,
+  ) async {
+    await _uploadPrivateFile('rentflow-test-files', path, bytes, contentType);
+  }
+
   Future<void> uploadTenancyAgreement(
     String path,
     Uint8List bytes,
     String contentType,
   ) async {
-    await client.storage.from(_agreementBucket).uploadBinary(
-          path,
-          bytes,
-          fileOptions: FileOptions(contentType: contentType),
-        );
+    await _uploadPrivateFile(_agreementBucket, path, bytes, contentType);
+  }
+
+  Future<void> _uploadPrivateFile(
+      String bucket, String path, Uint8List bytes, String contentType) async {
+    final storage = client.storage.from(bucket);
+    final owner = path.split('/').first;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (client.auth.currentUser?.id != owner) {
+        throw StateError('Sign in to the owner account to upload files.');
+      }
+      try {
+        await storage.uploadBinary(path, bytes,
+            fileOptions: FileOptions(contentType: contentType));
+        return;
+      } catch (_) {
+        // If only the response was lost, the unique object may already exist.
+        // Never overwrite a previously saved object to retry an upload.
+        try {
+          if (listEquals(await storage.download(path), bytes)) return;
+        } catch (_) {
+          // Retry the upload while the original owner session is still active.
+        }
+        if (attempt == 2) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 400 << attempt));
+      }
+    }
   }
 
   Future<Uint8List> downloadTenancyAgreement(String path) =>
@@ -369,6 +400,14 @@ Map<String, dynamic> preserveTenantRequests(
         DateTime.tryParse(previous['tenantEditedAt'] as String? ?? '');
     final newEdit = DateTime.tryParse(row['tenantEditedAt'] as String? ?? '');
     var merged = {...previous};
+    if (previous['attachmentBase64'] == null &&
+        row['attachmentBase64'] != null &&
+        previous['tenantId'] == row['tenantId'] &&
+        previous['facilityId'] == row['facilityId']) {
+      for (final field in ['attachmentBase64', 'attachmentFileName', 'attachmentSizeBytes']) {
+        merged[field] = row[field];
+      }
+    }
     if (newEdit != null && (oldEdit == null || newEdit.isAfter(oldEdit))) {
       merged.addAll({
         'requestedMoveOutDate': row['requestedMoveOutDate'],

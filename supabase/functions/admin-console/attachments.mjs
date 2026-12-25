@@ -61,8 +61,13 @@ export function collectAttachments(owner, snapshot, invoices, attempts, settleme
     add(place, 'invoice', b.invoicePdfFileName || (i.pdf_path && id + '.pdf'),
       i.pdf_path, b.invoicePdfBytesBase64, 'invoices/')
     add(place, 'payslip', i.slip_name || b.slipFileName, i.slip_path, b.slipBytesBase64, 'slips/')
+    // A replacement can be saved before the owner republishes the invoice.
+    const current = allowedPath(owner, b.utilityEvidencePath, 'meter/')
     add(place, 'meter', b.utilityEvidenceFileName || (i.evidence_path && i.evidence_name),
-      i.evidence_path || b.utilityEvidencePath, b.utilityEvidenceBytesBase64, 'meter/')
+      current ? b.utilityEvidencePath : i.evidence_path, b.utilityEvidenceBytesBase64, 'meter/')
+    if (current && i.evidence_path && i.evidence_path !== b.utilityEvidencePath) {
+      add(place, 'meter', i.evidence_name, i.evidence_path, null, 'meter/')
+    }
   }
   for (const a of attempts) {
     add(invoiceLocation(a.invoice_id), 'payslip', a.slip_name, a.slip_path, null, 'slips/')

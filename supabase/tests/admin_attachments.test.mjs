@@ -69,6 +69,15 @@ test('owner snapshot joins portal invoices, payment history and settlement proof
   assert.ok(!JSON.stringify(files).includes('secret'))
 })
 
+test('exports current meter photo and retains distinct published evidence', () => {
+  const bill = { id: 'b', utilityEvidenceFileName: 'reading.jpg', utilityEvidencePath: 'o/meter/b/new.jpg' }
+  const invoice = { id: 'INV-B', evidence_name: 'reading.jpg', evidence_path: 'o/meter/b/old.jpg' }
+  const files = collectAttachments('o', { bills: [bill] }, [invoice], [], [])
+  assert.deepEqual(files.map(f => f.path), [bill.utilityEvidencePath, invoice.evidence_path])
+  invoice.evidence_path = bill.utilityEvidencePath
+  assert.equal(collectAttachments('o', { bills: [bill] }, [invoice], [], []).length, 1)
+})
+
 test('untrusted references cannot sign outside the owner folder', () => {
   for (const path of ['other/s/a.pdf','o/../other/a.pdf','o/%2e%2e/a','o/%252f/a','o/a?x']) {
     const files = collectAttachments('o', {tenancies:[{agreementStoragePath:path}]}, [], [], [])

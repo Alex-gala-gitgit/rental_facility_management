@@ -43,6 +43,18 @@ class FakeWorkspaceService extends SupabaseWorkspaceService {
   final Map<String, String> tenantSnapshotOwnerIds = {};
   final Map<String, Uint8List> agreementFiles = {};
   bool rejectAgreementUpload = false;
+  final meterFiles = <String, Uint8List>{};
+  bool rejectMeterUpload = false;
+  int ignoredWrites = 0;
+
+  @override
+  Future<void> uploadMeterEvidence(
+      String path, Uint8List bytes, String contentType) async {
+    if (rejectMeterUpload) throw StateError('Upload failed');
+    expect(contentType, 'image/jpeg');
+    expect(meterFiles.containsKey(path), isFalse);
+    meterFiles[path] = bytes;
+  }
 
   @override
   Future<OwnerAccessConfig?> readOwnerAccessConfig(String ownerId) async => null;
@@ -98,6 +110,10 @@ class FakeWorkspaceService extends SupabaseWorkspaceService {
   @override
   Future<void> writeOwnerSnapshot(
       String ownerId, Map<String, dynamic> payload) async {
+    if (ignoredWrites > 0) {
+      ignoredWrites--;
+      return;
+    }
     ownerSnapshot = payload;
   }
 
@@ -884,6 +900,8 @@ void main() {
     };
 
     expect(rentalInvoiceMatchesCloudRecord(invoice, row), isTrue);
+    expect(rentalInvoiceMatchesCloudRecord(invoice,
+        {...row, 'evidence_path': 'owner/meter/bill/old.jpg'}), isFalse);
     expect(
       rentalInvoiceMatchesCloudRecord(
         invoice,
@@ -1040,6 +1058,72 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('This agreement format is unsupported.'), findsOneWidget);
+  });
+
+  test('meter save verifies the cloud link, retries and preserves replacements',
+      () async {
+    final now = DateTime(2026, 7, 1);
+    final seed = RentalStore(now: now)..loginAs(UserRole.owner);
+    addTearDown(seed.dispose);
+    final user = seed.currentUser!;
+    final profile = CloudProfile(id: user.id, email: user.email,
+        fullName: user.name, role: 'owner');
+    final workspace = FakeWorkspaceService(seed.exportSnapshot());
+    final store = RentalStore(
+        now: now, cloudWorkspace: workspace, seedDemoData: false);
+    addTearDown(store.dispose);
+    await store.restoreCloudWorkspace(profile);
+    final bill = store.bills.firstWhere((b) => b.month == now);
+    bill.status = PaymentStatus.notSubmitted;
+    final id = bill.id;
+    Future<void> save(MonthlyBill target, Uint8List? bytes) =>
+        store.updateBillUtilities(target,
+            electricityUsageKwh: 10,
+            waterAmount: 20,
+            internetAmount: 30,
+            utilityEvidenceFileName: 'reading.jpg',
+            utilityEvidenceBytes: bytes);
+    final first = Uint8List.fromList([255, 216, 255, 1]);
+    await expectLater(save(bill, Uint8List(0)), throwsStateError);
+    expect(workspace.meterFiles, isEmpty);
+    workspace.ignoredWrites = 1;
+    await save(bill, first);
+    final path = bill.utilityEvidencePath!;
+    expect(path, startsWith('${profile.id}/meter/$id/'));
+    expect(workspace.meterFiles[path], first);
+    expect(workspace.meterFiles, hasLength(1));
+    await store.restoreCloudWorkspace(profile);
+    final restored = store.bills.singleWhere((b) => b.id == id);
+    expect(restored.utilityEvidenceBytes, isNull);
+    await save(restored, null);
+    expect(restored.utilityEvidencePath, path);
+    expect(workspace.meterFiles, hasLength(1));
+    workspace.rejectMeterUpload = true;
+    final next = Uint8List.fromList([255, 216, 255, 2]);
+    await expectLater(save(restored, next), throwsStateError);
+    expect(restored.utilityEvidencePath, path);
+    workspace.rejectMeterUpload = false;
+    await save(restored, next);
+    expect(restored.utilityEvidencePath, isNot(path));
+    expect(workspace.meterFiles[restored.utilityEvidencePath], next);
+    expect(workspace.meterFiles[path], first);
+    expect((workspace.ownerSnapshot!['bills'] as List)
+        .singleWhere((row) => row['id'] == id)['utilityEvidencePath'],
+        restored.utilityEvidencePath);
+  });
+
+  test('cloud attachment writes cannot fall back to a local-only session',
+      () async {
+    final store = RentalStore(now: DateTime(2026, 7, 1), cloudAuthoritative: true)
+      ..loginAs(UserRole.owner);
+    addTearDown(store.dispose);
+    final bill = store.bills.firstWhere((b) => b.month == store.currentMonth);
+    bill.status = PaymentStatus.notSubmitted;
+    await expectLater(store.updateBillUtilities(bill,
+        electricityUsageKwh: 10, waterAmount: 0, internetAmount: 0,
+        utilityEvidenceFileName: 'reading.jpg'), throwsStateError);
+    await expectLater(store.updateTenancyAgreement(store.tenancies.first,
+        'test.pdf', Uint8List.fromList([1])), throwsStateError);
   });
 
   test('agreement uploads survive cloud restore and rejected replacements',
@@ -1413,6 +1497,10 @@ void main() {
     );
     expect(cloudBill['slipBytesBase64'], isNull);
     expect(cloudTenancy['agreementBytesBase64'], isNull);
+    final requests = workspace.ownerSnapshot!['tenantRequests'] as List;
+    expect(requests.any((row) => row['attachmentBase64'] != null), isTrue);
+    restored.dispose();
+    source.dispose();
   });
 
   test('tenant dashboard only exposes bills released by the owner', () {

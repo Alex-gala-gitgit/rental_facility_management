@@ -4972,7 +4972,15 @@ class RentalStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  void updateBillUtilities(
+  bool _canUpdateUtilities(MonthlyBill bill) =>
+      !isReadOnlyObserver &&
+      bill.status != PaymentStatus.approved &&
+      bill.status != PaymentStatus.pendingApproval &&
+      (!bill.month.isBefore(currentMonth) ||
+          (bill.status == PaymentStatus.notSubmitted &&
+              bill.utilityEvidenceFileName == null));
+
+  Future<void> updateBillUtilities(
     MonthlyBill bill, {
     required double electricityUsageKwh,
     required double waterAmount,
@@ -4981,17 +4989,76 @@ class RentalStore extends ChangeNotifier {
     double parkingRentalAmount = 0,
     required String utilityEvidenceFileName,
     Uint8List? utilityEvidenceBytes,
-  }) {
-    if (isReadOnlyObserver) return;
-    if (bill.status == PaymentStatus.approved ||
-        bill.status == PaymentStatus.pendingApproval) {
-      return;
+  }) async {
+    final profile = cloudProfile;
+    final workspace = cloudWorkspace;
+    final previousPath = bill.utilityEvidencePath;
+    var path = previousPath;
+    if (!_canUpdateUtilities(bill)) {
+      if (profile == null) return;
+      // A first save for a past month locks the reading. Allow the same
+      // pending upload to retry the link without changing any charges.
+      if (!isReadOnlyObserver &&
+          bills.contains(bill) &&
+          bill.status == PaymentStatus.notSubmitted &&
+          previousPath != null &&
+          previousPath.startsWith('${profile.id}/meter/') &&
+          bill.utilityEvidenceFileName == utilityEvidenceFileName &&
+          utilityEvidenceBytes != null &&
+          identical(utilityEvidenceBytes, bill.utilityEvidenceBytes) &&
+          bill.electricityUsageKwh == electricityUsageKwh &&
+          bill.waterAmount == waterAmount &&
+          bill.internetAmount == internetAmount &&
+          bill.generalElectricAmount == generalElectricAmount &&
+          bill.parkingRentalAmount == parkingRentalAmount) {
+        await _confirmAttachment(
+            profile.id, 'bills', bill.id, 'utilityEvidencePath', previousPath);
+        return;
+      }
+      throw StateError('This bill cannot be edited.');
     }
-    final isPastMonth = bill.month.isBefore(currentMonth);
-    if (isPastMonth &&
-        (bill.status != PaymentStatus.notSubmitted ||
-            bill.utilityEvidenceFileName != null)) {
-      return;
+    if (profile != null || cloudAuthEnabled || _cloudAuthoritative) {
+      if (profile == null || profile.role != 'owner' || workspace == null ||
+          _cloudRestoring || !bills.contains(bill)) {
+        throw StateError('The owner workspace is not ready.');
+      }
+      if (utilityEvidenceFileName.trim().isEmpty) {
+        throw StateError('Choose a named meter photo.');
+      }
+      final unchanged = previousPath != null &&
+          previousPath.startsWith('${profile.id}/meter/') &&
+          utilityEvidenceFileName == bill.utilityEvidenceFileName &&
+          identical(utilityEvidenceBytes, bill.utilityEvidenceBytes);
+      if (!unchanged) {
+        final bytes = utilityEvidenceBytes;
+        if (bytes == null || bytes.isEmpty) {
+          throw StateError('Please select the meter photo again.');
+        }
+        final png = bytes.length >= 8 &&
+            bytes[0] == 137 &&
+            bytes[1] == 80 &&
+            bytes[2] == 78 &&
+            bytes[3] == 71;
+        final jpeg = bytes.length >= 3 &&
+            bytes[0] == 255 &&
+            bytes[1] == 216 &&
+            bytes[2] == 255;
+        if ((!png && !jpeg) || bytes.length > 5 * 1024 * 1024) {
+          throw StateError('Use a JPG or PNG meter photo up to 5 MB.');
+        }
+        final version =
+            '${DateTime.now().microsecondsSinceEpoch}_${math.Random.secure().nextInt(1 << 30)}';
+        path = '${profile.id}/meter/${bill.id}/$version.${png ? 'png' : 'jpg'}';
+        await workspace.uploadMeterEvidence(
+            path, bytes, png ? 'image/png' : 'image/jpeg');
+      }
+      if (cloudProfile?.id != profile.id ||
+          _cloudRestoring ||
+          !bills.contains(bill) ||
+          !_canUpdateUtilities(bill) ||
+          bill.utilityEvidencePath != previousPath) {
+        throw StateError('The bill changed. Reopen it and try again.');
+      }
     }
     final facility = facilityFor(bill.facilityId);
     bill.electricityUsageKwh = electricityUsageKwh;
@@ -5010,34 +5077,45 @@ class RentalStore extends ChangeNotifier {
     bill.utilityEvidenceFileName = utilityEvidenceFileName.trim().isEmpty
         ? null
         : utilityEvidenceFileName.trim();
-    bill.utilityEvidencePath = null;
+    bill.utilityEvidencePath = path;
     bill.utilityEvidenceBytes = utilityEvidenceBytes;
     final tenant = users.firstWhere((user) => user.id == bill.tenantId);
     _notify(
       '${tenant.name} bill is ready for owner review: ${money(bill.totalAmount)}.',
     );
     notifyListeners();
+    if (profile != null) {
+      await flushPersistence();
+      await _confirmAttachment(
+          profile.id, 'bills', bill.id, 'utilityEvidencePath', path!);
+    }
   }
 
-  Future<void> persistBillUtilityEvidence(MonthlyBill bill) async {
-    final owner = Supabase.instance.client.auth.currentUser;
-    final bytes = bill.utilityEvidenceBytes;
-    final fileName = bill.utilityEvidenceFileName;
-    if (owner == null || bytes == null || bytes.isEmpty || fileName == null) {
-      return;
+  Future<void> _confirmAttachment(String ownerId, String section,
+      String recordId, String field, String path) async {
+    final workspace = cloudWorkspace;
+    if (workspace == null) throw StateError('Owner workspace unavailable.');
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (_cloudRestoring || cloudProfile?.id != ownerId ||
+          cloudProfile?.role != 'owner') {
+        throw StateError('Owner session changed during attachment sync.');
+      }
+      try {
+        await flushCloudPersistence(rethrowOnError: true);
+        final remote = await workspace.readOwnerSnapshot(ownerId);
+        if (cloudProfile?.id != ownerId || _cloudRestoring) {
+          throw StateError('Owner session changed during attachment sync.');
+        }
+        if (!_maps(remote?[section]).any(
+            (row) => row['id'] == recordId && row[field] == path)) {
+          throw StateError('Cloud attachment link was not confirmed.');
+        }
+        return;
+      } catch (_) {
+        if (attempt == 2) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 400 << attempt));
+      }
     }
-    final safeName = fileName.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
-    final path = '${owner.id}/meter/${bill.id}/$safeName';
-    await Supabase.instance.client.storage
-        .from(RentFlowStore.bucket)
-        .uploadBinary(
-          path,
-          bytes,
-          fileOptions: const FileOptions(upsert: true),
-        );
-    bill.utilityEvidencePath = path;
-    notifyListeners();
-    await flushPersistence();
   }
 
   void updateTenantPhone(AppUser tenant, String phoneNumber) {
@@ -5696,6 +5774,8 @@ class RentalStore extends ChangeNotifier {
     final saved = _maps(remote?.payload['tenantRequests']);
     if (!saved.any((row) =>
         row['id'] == request.id &&
+        (request.attachmentBase64 == null ||
+            row['attachmentBase64'] == request.attachmentBase64) &&
         (request.tenantEditedAt == null ||
             (row['tenantEditedAt'] ==
                     request.tenantEditedAt!.toIso8601String() &&
@@ -6132,15 +6212,18 @@ class RentalStore extends ChangeNotifier {
     final profile = cloudProfile;
     final workspace = cloudWorkspace;
     String? path;
-    if (profile != null && workspace != null) {
-      if (profile.role != 'owner' || !tenancies.contains(tenancy)) {
+    if (profile != null || cloudAuthEnabled || _cloudAuthoritative) {
+      if (profile == null || workspace == null || _cloudRestoring ||
+          profile.role != 'owner' || !tenancies.contains(tenancy)) {
         throw StateError('Only the owner can save agreements.');
       }
       final version =
           '${DateTime.now().microsecondsSinceEpoch}_${math.Random.secure().nextInt(1 << 30)}';
       path = '${profile.id}/${Uri.encodeComponent(tenancy.id)}/$version.$extension';
       await workspace.uploadTenancyAgreement(path, bytes, contentType);
-      if (cloudProfile?.id != profile.id || !tenancies.contains(tenancy)) {
+      if (_cloudRestoring ||
+          cloudProfile?.id != profile.id ||
+          !tenancies.contains(tenancy)) {
         throw StateError('The workspace changed. Reopen the tenancy and try again.');
       }
     }
@@ -6149,7 +6232,10 @@ class RentalStore extends ChangeNotifier {
     tenancy.agreementBytes = bytes;
     tenancy.agreementStoragePath = path;
     await flushPersistence();
-    await flushCloudPersistence(rethrowOnError: true);
+    if (profile != null) {
+      await _confirmAttachment(profile.id, 'tenancies', tenancy.id,
+          'agreementStoragePath', path!);
+    }
     final tenant = userFor(tenancy.tenantId);
     _notify('Tenancy agreement uploaded for ${tenant.name}.');
     notifyListeners();
@@ -7177,8 +7263,8 @@ class RentalStore extends ChangeNotifier {
                       : null,
                   'moveOutInvoiceIsFinal': request.moveOutInvoiceIsFinal,
                   'attachmentFileName': request.attachmentFileName,
-                  'attachmentBase64':
-                      includeBinaryData ? request.attachmentBase64 : null,
+                  // Request images have no separate storage object.
+                  'attachmentBase64': request.attachmentBase64,
                   'attachmentSizeBytes': request.attachmentSizeBytes,
                   'status': request.status,
                   'reviewedAt': _date(request.reviewedAt),
@@ -26679,10 +26765,17 @@ void showUtilityDialog(BuildContext context, MonthlyBill bill) {
                                   PickedImageData? file;
                                   try {
                                     file = await pickImageForUpload();
+                                    if (!dialogContext.mounted) return;
+                                    if (file != null &&
+                                        file.bytes.length > 5 * 1024 * 1024) {
+                                      file = compressRequestPicture(file);
+                                    }
                                   } catch (error) {
+                                    if (!dialogContext.mounted) return;
                                     setDialogState(() {
-                                      readingError =
-                                          'Your browser could not open the photo picker. Allow photo/file access, then try again.';
+                                      readingError = error is StateError
+                                          ? error.message
+                                          : 'Could not open this photo. Please choose a JPG or PNG.';
                                     });
                                     return;
                                   }
@@ -26812,28 +26905,29 @@ void showUtilityDialog(BuildContext context, MonthlyBill bill) {
                         extractingReading
                     ? null
                     : () async {
-                        store.updateBillUtilities(
-                          bill,
-                          electricityUsageKwh:
-                              parseMoney(electricityUsage.text),
-                          waterAmount: parseMoney(water.text),
-                          internetAmount: parseMoney(internet.text),
-                          generalElectricAmount:
-                              parseMoney(generalElectric.text),
-                          parkingRentalAmount: parseMoney(parkingRental.text),
-                          utilityEvidenceFileName: evidenceFileName!,
-                          utilityEvidenceBytes: evidenceBytes,
-                        );
                         try {
                           await store.runWithLoading(
                             'Saving meter reading',
-                            () => store.persistBillUtilityEvidence(bill),
+                            () => store.updateBillUtilities(
+                              bill,
+                              electricityUsageKwh:
+                                  parseMoney(electricityUsage.text),
+                              waterAmount: parseMoney(water.text),
+                              internetAmount: parseMoney(internet.text),
+                              generalElectricAmount:
+                                  parseMoney(generalElectric.text),
+                              parkingRentalAmount: parseMoney(parkingRental.text),
+                              utilityEvidenceFileName: evidenceFileName!,
+                              utilityEvidenceBytes: evidenceBytes,
+                            ),
                           );
                         } catch (error) {
                           if (!dialogContext.mounted) return;
                           showValidationMessage(
                             dialogContext,
-                            'The meter photo could not be saved securely. Please try again before generating the bill.',
+                            error is StateError
+                                ? error.message
+                                : 'The meter photo was not confirmed in cloud storage. Check your connection and retry.',
                           );
                           return;
                         }
@@ -26929,7 +27023,8 @@ bool rentalInvoiceMatchesCloudRecord(
     return saved != null && (saved - expected).abs() < 0.005;
   }
 
-  return row['tenant_id'] == invoice.tenant.id &&
+  return row['evidence_path'] == invoice.evidencePath &&
+      row['tenant_id'] == invoice.tenant.id &&
       row['tenant_email'] == invoice.tenant.email &&
       row['property_name'] == invoice.tenant.property &&
       row['unit_name'] == invoice.tenant.unit &&
@@ -26957,7 +27052,7 @@ Future<({PublishedInvoiceAccess access, Uint8List? pdfBytes})>
   final existing = await client
       .from('rentflow_test_invoices')
       .select(
-        'status,pdf_path,tenant_id,tenant_email,property_name,unit_name,'
+        'status,pdf_path,evidence_path,tenant_id,tenant_email,property_name,unit_name,'
         'period,usage_period,rent,water,internet,current_reading,'
         'electricity_amount,general_electric,parking_rental',
       )
