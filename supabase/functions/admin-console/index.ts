@@ -802,7 +802,10 @@ serveMonitored('admin-console', async (request) => {
       if (error || !owner) return json(request, { error: 'Owner unavailable.' }, 404)
       await audit(adminClient, authUser.id, 'owner.attachments.requested', 'owner', ownerId)
       const page = await ownerAttachments(adminClient, owner.id,
-        typeof body.after === 'string' ? body.after : null)
+        typeof body.after === 'string' ? body.after : null, {
+          metadataOnly: body.metadataOnly === true,
+          inlineKey: typeof body.inlineKey === 'string' ? body.inlineKey : undefined,
+        })
       return Response.json(page, {
         headers: { ...corsHeaders(request), 'Cache-Control': 'no-store' },
       })

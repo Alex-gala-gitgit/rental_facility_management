@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 
 import '../file_download/file_downloader.dart';
 import 'admin_service.dart';
+import 'attachment_export_dialog.dart';
 
 String _safe(Object? value, String fallback) {
   var name = (value ?? '')
@@ -49,6 +50,19 @@ String _month(Object? date) {
     if (number > 0) return '${number.toString().padLeft(2, '0')}_${label[2]}';
   }
   return 'unknown_month';
+}
+
+bool matchesExportYear(Map<String, dynamic> file, int? year) {
+  if (year == null) return true;
+  if (file['kind'] == 'agreement') {
+    final start = DateTime.tryParse('${file['leaseStart']}')?.year;
+    final end = DateTime.tryParse('${file['leaseEnd']}')?.year;
+    if (start == null && end == null) {
+      return DateTime.tryParse('${file['uploadedAt']}')?.year == year;
+    }
+    return (start == null || start <= year) && (end == null || year <= end);
+  }
+  return _month(file['month']).endsWith('_$year');
 }
 
 class AttachmentZip {
@@ -126,7 +140,48 @@ class AttachmentZip {
   }
 }
 
-Future<Uint8List> _readFile(Map<String, dynamic> file) async {
+class AttachmentSync {
+  AttachmentSync(this.selection);
+  final ExportSelection selection;
+  final archive = AttachmentZip();
+  int skipped = 0;
+  int written = 0;
+  int get saved => archive.count + written;
+  String get summary =>
+      '$saved ${selection.destination.folder == null ? 'in ZIP' : 'saved'} · $skipped skipped · ${archive.missing.length} unavailable';
+
+  Future<void> collect(String owner, Map<String, dynamic> file,
+      Future<Uint8List> Function() read, bool Function() active) async {
+    // Reserve collision suffixes in the same order as an all-years export.
+    final path = archive.pathFor(owner, file);
+    if (!matchesExportYear(file, selection.year)) return;
+    final destination = selection.destination;
+    if (await destination.exists(path)) {
+      skipped++;
+      return;
+    }
+    if (!active()) return;
+    Uint8List bytes;
+    try {
+      bytes = await read();
+    } catch (_) {
+      archive.missing.add(path);
+      return;
+    }
+    if (!active()) return;
+    final folder = destination.folder;
+    if (folder == null) {
+      archive.add(path, bytes);
+    } else if (await folder.writeIfAbsent(path, bytes)) {
+      written++;
+    } else {
+      skipped++;
+    }
+  }
+}
+
+Future<Uint8List> _readFile(
+    AdminPortalService service, String owner, Map<String, dynamic> file) async {
   if (file['url'] is String) {
     try {
       final response = await http
@@ -139,7 +194,10 @@ Future<Uint8List> _readFile(Map<String, dynamic> file) async {
       // Older snapshots may also contain an inline copy.
     }
   }
-  final bytes = base64Decode(file['bytes'] as String? ?? '');
+  final encoded = file['inlineKey'] == null
+      ? file['bytes'] as String?
+      : await service.inlineAttachment(owner, file);
+  final bytes = base64Decode(encoded ?? '');
   if (bytes.isEmpty) throw StateError('Attachment unavailable');
   return bytes;
 }
@@ -163,58 +221,74 @@ class _AttachmentExportState extends State<AttachmentExport> {
         mounted &&
         session != null &&
         widget.service.currentSession?.user.id == session;
+    final selected = widget.owner;
+    final selection = await showDialog<ExportSelection>(
+        context: context,
+        builder: (_) => AttachmentExportDialog(
+              scope: selected == null
+                  ? 'All owners'
+                  : '${selected['email'] ?? selected['name']}',
+            ));
+    if (!active() || selection == null) return;
+    final sync = AttachmentSync(selection);
+    final zip = sync.archive;
+    final destination = selection.destination.folder;
+    final period = selection.year?.toString() ?? 'all-years';
     setState(() {
       busy = true;
       status = 'Syncing owner accounts…';
     });
     try {
-      final selected = widget.owner;
       final owners = selected == null
           ? await widget.service.attachmentOwners()
           : [selected];
-      final zip = AttachmentZip();
       for (final (index, owner) in owners.indexed) {
         if (!active()) return;
         final folder = zip.ownerFolder(owner);
         final progress = 'Owner ${index + 1} of ${owners.length}';
         setState(() => status = '$progress · Syncing attachments…');
-        final files = widget.service.ownerAttachments(owner['id'] as String);
+        final id = owner['id'] as String;
+        final files = widget.service.ownerAttachments(id);
         await for (final file in files) {
           if (!active()) return;
-          final path = zip.pathFor(folder, file);
-          Uint8List bytes;
-          try {
-            bytes = await _readFile(file);
-          } catch (_) {
-            zip.missing.add(path);
-            continue;
-          }
-          zip.add(path, bytes);
+          await sync.collect(
+              folder, file, () => _readFile(widget.service, id, file), active);
           if (!active()) return;
-          setState(() => status = '$progress · ${zip.count} files collected');
+          setState(() => status = '$progress · ${sync.summary}');
         }
       }
       if (!active()) return;
-      if (zip.count == 0 && zip.missing.isEmpty) {
-        setState(() => status = 'No attachments found.');
+      if (sync.saved == 0 && zip.missing.isEmpty) {
+        setState(() => status = sync.skipped == 0
+            ? 'No attachments found for $period.'
+            : 'Already up to date · ${sync.skipped} existing files skipped.');
+        return;
+      }
+      if (destination != null) {
+        if (zip.missing.isNotEmpty) {
+          await destination.writeIfAbsent(
+              'missing-files-${DateTime.now().millisecondsSinceEpoch}.txt',
+              Uint8List.fromList(utf8.encode(zip.missing.join('\n'))));
+        }
+        if (mounted)
+          setState(() => status = '${destination.name} · ${sync.summary}');
         return;
       }
       await downloadBytesFile(
           fileName:
-              'HomeOps360-attachments-${DateTime.now().millisecondsSinceEpoch}.zip',
+              'HomeOps360-attachments-$period-${DateTime.now().millisecondsSinceEpoch}.zip',
           mimeType: 'application/zip',
           bytes: zip.finish());
       if (mounted)
         setState(() {
-          status = 'Download started · ${zip.count} files';
-          if (zip.missing.isNotEmpty)
-            status +=
-                ' · ${zip.missing.length} unavailable. See missing-files.txt.';
+          status = 'Download started · ${sync.summary}';
+          if (zip.missing.isNotEmpty) status += '. See missing-files.txt.';
         });
     } catch (_) {
       if (mounted)
-        setState(() => status =
-            'Export failed. Check your connection and access, then retry.');
+        setState(() => status = destination == null
+            ? 'Export failed. Check your connection and access, then retry.'
+            : 'Sync stopped · ${sync.summary}. Check your folder permissions, free space and connection, then retry.');
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -236,8 +310,8 @@ class _AttachmentExportState extends State<AttachmentExport> {
                     : 'Sync & download owner files')),
         const SizedBox(height: 6),
         Text(widget.owner == null
-            ? 'All owners and all months · The ZIP contains private files. Store it securely.'
-            : 'All properties and months for this owner only. Store the ZIP securely.'),
+            ? 'Choose a year and destination for all owners.'
+            : 'Choose a year and destination for this owner. Store private files securely.'),
         if (busy) const LinearProgressIndicator(),
         if (status.isNotEmpty) Text(status),
       ]),

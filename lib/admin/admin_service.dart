@@ -63,13 +63,24 @@ class AdminPortalService {
       final page = await _invoke({
         'action': 'owner_attachments',
         'ownerId': ownerId,
+        'metadataOnly': true,
         if (after != null) 'after': after,
       });
       for (final file in adminMapList(page['files'])) {
-        yield file;
+        yield {...file, 'cursor': after};
       }
       after = page['next'] as String?;
     } while (after != null);
+  }
+
+  Future<String?> inlineAttachment(String ownerId, Map<String, dynamic> file) async {
+    final result = await _invoke({
+      'action': 'owner_attachments',
+      'ownerId': ownerId,
+      'inlineKey': file['inlineKey'],
+      if (file['cursor'] != null) 'after': file['cursor'],
+    });
+    return result['bytes'] as String?;
   }
 
   Future<Map<String, dynamic>> updateOwnerConfig({

@@ -1,6 +1,20 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canExportAttachments, collectAttachments, ownerAttachments } from '../functions/admin-console/attachments.mjs'
+import { webcrypto } from 'node:crypto'
+import { canExportAttachments, collectAttachments, ownerAttachments, inlinePage } from '../functions/admin-console/attachments.mjs'
+
+test('listing omits inline files until requested and preserves lease dates', async () => {
+  globalThis.crypto ??= webcrypto
+  const lease = {leaseStart:'2025-12-10',leaseEnd:'2026-10-10',agreementBytesBase64:'YWJj'}
+  const list = () => collectAttachments('o',{tenancies:[lease]},[],[],[])
+  const page = list()
+  assert.equal(await inlinePage(page), null)
+  assert.equal(page[0].leaseStart, lease.leaseStart)
+  assert.equal(page[0].leaseEnd, lease.leaseEnd)
+  assert.ok(!('bytes' in page[0]))
+  assert.equal((await inlinePage(list(), page[0].inlineKey)).bytes, 'YWJj')
+  assert.equal((await inlinePage([], page[0].inlineKey)).bytes, null)
+})
 
 test('pages private settlement files without repeating agreements', async () => {
   const client = {

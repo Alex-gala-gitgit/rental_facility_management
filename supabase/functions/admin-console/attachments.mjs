@@ -50,7 +50,8 @@ export function collectAttachments(owner, snapshot, invoices, attempts, settleme
     files.push(file)
   }
   for (const t of rows(snapshot.tenancies)) {
-    add(location(t), 'agreement', t.agreementFileName, t.agreementStoragePath,
+    add({ ...location(t), leaseStart: t.leaseStart, leaseEnd: t.lastActiveDate || t.leaseEnd,
+      uploadedAt: t.agreementUploadedAt }, 'agreement', t.agreementFileName, t.agreementStoragePath,
       t.agreementBytesBase64, '', 'tenancy-agreements')
   }
   const invoiceLocation = id => location(bills.get(id) || { tenantId: portal.get(id)?.tenant_id }, portal.get(id))
@@ -94,7 +95,21 @@ export function collectAttachments(owner, snapshot, invoices, attempts, settleme
   return files
 }
 
-export async function ownerAttachments(client, owner, after = null) {
+// A short-lived page can change between requests. Match inline content by
+// digest so a reordered page never supplies another tenant's file.
+export async function inlinePage(files, requested) {
+  for (const file of files) {
+    if (!file.bytes) continue
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(file.bytes))
+    const key = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
+    if (key === requested) return { bytes: file.bytes }
+    file.inlineKey = key
+    delete file.bytes
+  }
+  return requested ? { bytes: null } : null
+}
+
+export async function ownerAttachments(client, owner, after = null, options = {}) {
   const { data, error } = await client.from('workspace_snapshots').select('payload')
     .eq('owner_id', owner).maybeSingle()
   if (error) throw error
@@ -121,6 +136,10 @@ export async function ownerAttachments(client, owner, after = null) {
       await read('rentflow_test_invoices', 'id,tenant_id,tenant_name,property_name,period,pdf_path,slip_name,slip_path,evidence_name,evidence_path'),
       await read('rentflow_payment_attempts', 'id,invoice_id,slip_name,slip_path'), settlements)
     : collectAttachments(owner, { users: snapshot.users, facilities: snapshot.facilities }, [], [], settlements)
+  if (options.metadataOnly || options.inlineKey) {
+    const inline = await inlinePage(files, options.inlineKey)
+    if (inline) return inline
+  }
   for (const bucket of new Set(files.map(file => file.bucket).filter(Boolean))) {
     const group = files.filter(file => file.bucket === bucket)
     for (let offset = 0; offset < group.length; offset += 100) {
