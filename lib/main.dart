@@ -16,6 +16,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import 'branding/homeops_brand.dart';
+import 'rolling_amount.dart';
 import 'calendar/tenancy_calendar.dart';
 import 'requests/move_out_thank_you.dart';
 import 'security/password_policy.dart';
@@ -22759,7 +22760,8 @@ class _YearlyFinancialChartState extends State<YearlyFinancialChart> {
                           SizedBox(
                             width: cardWidth,
                             child: FinancialBreakdownPieCard(
-                              key: ValueKey('collection_${widget.year}_$month'),
+                              key: const Key('monthly_collection_card'),
+                              month: month,
                               title: tr(context, 'Total Rental Collection'),
                               icon: Icons.payments_rounded,
                               accentColor: const Color(0xFF16856B),
@@ -22772,7 +22774,8 @@ class _YearlyFinancialChartState extends State<YearlyFinancialChart> {
                           SizedBox(
                             width: cardWidth,
                             child: FinancialBreakdownPieCard(
-                              key: ValueKey('expenses_${widget.year}_$month'),
+                              key: const Key('monthly_expenses_card'),
+                              month: month,
                               title: tr(context, 'Total Expenses'),
                               icon: Icons.receipt_long_rounded,
                               accentColor: const Color(0xFFD16432),
@@ -22847,6 +22850,7 @@ class _FinancialChartTooltip extends StatelessWidget {
 
 class FinancialBreakdownPieCard extends StatelessWidget {
   const FinancialBreakdownPieCard({
+    this.month,
     required this.title,
     required this.icon,
     required this.accentColor,
@@ -22858,6 +22862,7 @@ class FinancialBreakdownPieCard extends StatelessWidget {
   final IconData icon;
   final Color accentColor;
   final List<FinancialBreakdownItem> items;
+  final int? month;
 
   static const colors = [
     Color(0xFF16856B),
@@ -22873,6 +22878,10 @@ class FinancialBreakdownPieCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final total = items.fold<double>(0, (sum, item) => sum + item.amount);
+    final totalStyle = Theme.of(context).textTheme.headlineSmall?.copyWith(
+          color: accentColor,
+          fontWeight: FontWeight.w900,
+        );
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(
@@ -22895,13 +22904,10 @@ class FinancialBreakdownPieCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 4),
-            Text(
-              money(total),
-              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    color: accentColor,
-                    fontWeight: FontWeight.w900,
-                  ),
-            ),
+            if (month == null)
+              Text(money(total), style: totalStyle)
+            else
+              RollingAmount(amount: total, format: money, style: totalStyle),
             const SizedBox(height: 10),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -22910,6 +22916,7 @@ class FinancialBreakdownPieCard extends StatelessWidget {
                   width: 116,
                   height: 116,
                   child: TweenAnimationBuilder<double>(
+                    key: ValueKey(month),
                     tween: Tween(begin: 0, end: 1),
                     duration: const Duration(milliseconds: 750),
                     curve: Curves.easeOutBack,
